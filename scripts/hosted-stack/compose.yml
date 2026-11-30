@@ -4,7 +4,7 @@ name: futo-notes-hosted-stack
 
 services:
   postgres:
-    image: postgres:18.6@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
+    image: postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
@@ -22,7 +22,7 @@ services:
       retries: 60
 
   minio:
-    image: cgr.dev/chainguard/minio@sha256:1ec745a06a986762f89e68e855fc189f403941eff8c0a5f94767e92c8e39d3f5
+    image: cgr.dev/chainguard/minio@sha256:fdbc0d5b977a24ad86a8525f49c6bec64fe869742f92b9009957e67f80729ae4
     command: server /tmp/data
     ports:
       - ${HOSTED_STACK_BIND:?}:${HOSTED_STACK_MINIO_PORT:?}:9000
@@ -38,7 +38,7 @@ services:
 
   # One bucket per storage region, named notes-<region>.
   minio-init:
-    image: cgr.dev/chainguard/minio-client@sha256:1260ca38acf78bf8d2833845fda6636b27388ab919b750d79f2c7167fb45ec74
+    image: cgr.dev/chainguard/minio-client@sha256:955cfc89a3fb595fa4424fbcbc667a3852a49d445c4ce7c67c0bd4a6ac60530e
     environment:
       MC_HOST_local: http://minio:miniominio@minio:9000
     command: mb --ignore-existing local/notes-us-east local/notes-eu-central local/notes-ap-southeast

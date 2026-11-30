@@ -45,7 +45,7 @@ fullnameOverride: notes-api
 image:
   repository: oci.futo.org/futo-notes/notes-api
   # Empty defaults to the chart appVersion, which CI sets to the image tag it ships with.
-  tag: ""
+  tag: "@sha256:96cb3b5fd6a8b39351e236489307b510d8fc73d782ab6e2a72cc0d723cf0fd74"
   pullPolicy: IfNotPresent
 
 ports:

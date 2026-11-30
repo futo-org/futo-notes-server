@@ -20,12 +20,12 @@ variables:
 test:go:
   extends: .skip-soak-schedule
   stage: test
-  image: golang:1.27-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea
+  image: golang:1.27-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34
   services:
-    - name: postgres:16@sha256:dd2bf3ce2dc83a81674cf7f217fcfd8a5009a4b325dda5b843bfee82a06cff6f
+    - name: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
       alias: postgres
     # Same image as compose.hosted.yml.
-    - name: cgr.dev/chainguard/minio@sha256:1ec745a06a986762f89e68e855fc189f403941eff8c0a5f94767e92c8e39d3f5
+    - name: cgr.dev/chainguard/minio@sha256:fdbc0d5b977a24ad86a8525f49c6bec64fe869742f92b9009957e67f80729ae4
       alias: minio
       command: ["server", "/tmp/data"]
       variables:
@@ -79,7 +79,7 @@ lint:go:
 
 .mise:
   image:
-    name: jdxcode/mise:2026.11.8-debian@sha256:05360b08fb68ace24d4814adaa6f36371584f6931782ead4891872049667af5a
+    name: jdxcode/mise:2026.11.14-debian@sha256:a7df8beaeca2fc6d2e829278e5eef253330db5cde50bb196462616573107b120
     entrypoint: [""]
   variables:
     MISE_TRUSTED_CONFIG_PATHS: $CI_PROJECT_DIR
@@ -97,9 +97,9 @@ k8s:validate:
 test:image:
   extends: .skip-soak-schedule
   stage: test
-  image: docker:29@sha256:4bbc7223f81db790097c6dea42fb93e05b8fead4f0431fbe6ccaba6e8473201c
+  image: docker:29@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679
   services:
-    - docker:29-dind@sha256:4bbc7223f81db790097c6dea42fb93e05b8fead4f0431fbe6ccaba6e8473201c
+    - docker:29-dind@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679
   variables:
     DOCKER_TLS_CERTDIR: /certs
   script:
@@ -115,9 +115,9 @@ test:image:
 test:storage-image:
   extends: .skip-soak-schedule
   stage: test
-  image: docker:29@sha256:4bbc7223f81db790097c6dea42fb93e05b8fead4f0431fbe6ccaba6e8473201c
+  image: docker:29@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679
   services:
-    - docker:29-dind@sha256:4bbc7223f81db790097c6dea42fb93e05b8fead4f0431fbe6ccaba6e8473201c
+    - docker:29-dind@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679
   variables:
     DOCKER_TLS_CERTDIR: /certs
   script:
@@ -127,9 +127,9 @@ test:storage-image:
 test:api-image:
   extends: .skip-soak-schedule
   stage: test
-  image: docker:29@sha256:4bbc7223f81db790097c6dea42fb93e05b8fead4f0431fbe6ccaba6e8473201c
+  image: docker:29@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679
   services:
-    - docker:29-dind@sha256:4bbc7223f81db790097c6dea42fb93e05b8fead4f0431fbe6ccaba6e8473201c
+    - docker:29-dind@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679
   variables:
     DOCKER_TLS_CERTDIR: /certs
   script:
@@ -139,7 +139,7 @@ test:api-image:
 build:binaries:
   extends: .skip-soak-schedule
   stage: build
-  image: golang:1.27-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea
+  image: golang:1.27-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34
   script:
     - VERSION=${CI_COMMIT_TAG:-$CI_COMMIT_SHORT_SHA}
     - ./scripts/build-release.sh "$VERSION"
@@ -156,9 +156,9 @@ test:hosted-stack:
   # The image jobs' image, service and TLS setting, so it runs on every runner
   # they do. Go comes from apk, and GOTOOLCHAIN=auto fetches the version go.mod
   # asks for.
-  image: docker:29@sha256:4bbc7223f81db790097c6dea42fb93e05b8fead4f0431fbe6ccaba6e8473201c
+  image: docker:29@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679
   services:
-    - docker:29-dind@sha256:4bbc7223f81db790097c6dea42fb93e05b8fead4f0431fbe6ccaba6e8473201c
+    - docker:29-dind@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679
   needs:
     - job: build:binaries
       artifacts: true
@@ -212,9 +212,9 @@ soak:staging:
 
 publish:candidate-image:
   stage: publish
-  image: docker:29@sha256:4bbc7223f81db790097c6dea42fb93e05b8fead4f0431fbe6ccaba6e8473201c
+  image: docker:29@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679
   services:
-    - docker:29-dind@sha256:4bbc7223f81db790097c6dea42fb93e05b8fead4f0431fbe6ccaba6e8473201c
+    - docker:29-dind@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679
   variables:
     DOCKER_TLS_CERTDIR: /certs
     DOCKERHUB_IMAGE: docker.io/futotech/notes-server
@@ -241,9 +241,9 @@ publish:candidate-image:
 
 publish:image:
   stage: publish
-  image: docker:29@sha256:4bbc7223f81db790097c6dea42fb93e05b8fead4f0431fbe6ccaba6e8473201c
+  image: docker:29@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679
   services:
-    - docker:29-dind@sha256:4bbc7223f81db790097c6dea42fb93e05b8fead4f0431fbe6ccaba6e8473201c
+    - docker:29-dind@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679
   variables:
     DOCKER_TLS_CERTDIR: /certs
     DOCKERHUB_IMAGE: docker.io/futotech/notes-server
@@ -275,9 +275,9 @@ publish:image:
 # GitLab registry carry the self-hosted server.
 publish:storage-image:
   stage: publish
-  image: docker:29@sha256:4bbc7223f81db790097c6dea42fb93e05b8fead4f0431fbe6ccaba6e8473201c
+  image: docker:29@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679
   services:
-    - docker:29-dind@sha256:4bbc7223f81db790097c6dea42fb93e05b8fead4f0431fbe6ccaba6e8473201c
+    - docker:29-dind@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679
   variables:
     DOCKER_TLS_CERTDIR: /certs
     HOSTED_IMAGE: oci.futo.org/futo-notes/notes-storage
@@ -302,9 +302,9 @@ publish:storage-image:
 
 publish:api-image:
   stage: publish
-  image: docker:29@sha256:4bbc7223f81db790097c6dea42fb93e05b8fead4f0431fbe6ccaba6e8473201c
+  image: docker:29@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679
   services:
-    - docker:29-dind@sha256:4bbc7223f81db790097c6dea42fb93e05b8fead4f0431fbe6ccaba6e8473201c
+    - docker:29-dind@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679
   variables:
     DOCKER_TLS_CERTDIR: /certs
     HOSTED_IMAGE: oci.futo.org/futo-notes/notes-api
