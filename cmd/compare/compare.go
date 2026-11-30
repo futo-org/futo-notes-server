@@ -21,7 +21,7 @@ type runner struct {
 	name      string
 	opts      options
 	env       *environment
-	ts        *target
+	ref       *target
 	goTarget  *target
 	result    runResult
 	startedAt time.Time
@@ -46,7 +46,6 @@ type requestSpec struct {
 	WantStatus  int
 	Binds       []binding
 	Frames      bool
-	Allow       string
 	CheckJSON   func(any) []string
 }
 
@@ -63,20 +62,16 @@ type wireResponse struct {
 }
 
 type responsePair struct {
-	TS wireResponse
-	Go wireResponse
-	OK bool
+	Ref wireResponse
+	Go  wireResponse
+	OK  bool
 }
 
 func newRunner(name string, opts options, env *environment) *runner {
-	referenceName, candidateName := "ts", "go"
-	if opts.engineParity {
-		referenceName, candidateName = "postgres", "sqlite"
-	}
 	return &runner{
 		name: name, opts: opts, env: env, startedAt: time.Now(),
-		ts:       &target{name: referenceName, baseURL: fmt.Sprintf("http://127.0.0.1:%d", opts.tsPort), client: &http.Client{Timeout: 3 * time.Minute}, identities: map[string]string{}, reverse: map[string]string{}},
-		goTarget: &target{name: candidateName, baseURL: fmt.Sprintf("http://127.0.0.1:%d", opts.goPort), client: &http.Client{Timeout: 3 * time.Minute}, identities: map[string]string{}, reverse: map[string]string{}},
+		ref:      &target{name: "postgres", baseURL: fmt.Sprintf("http://127.0.0.1:%d", opts.refPort), client: &http.Client{Timeout: 3 * time.Minute}, identities: map[string]string{}, reverse: map[string]string{}},
+		goTarget: &target{name: "sqlite", baseURL: fmt.Sprintf("http://127.0.0.1:%d", opts.goPort), client: &http.Client{Timeout: 3 * time.Minute}, identities: map[string]string{}, reverse: map[string]string{}},
 	}
 }
 
@@ -97,7 +92,7 @@ func (r *runner) stepNamed(ctx context.Context, label string, spec requestSpec) 
 		err      error
 	}
 	results := make(chan namedOutcome, 2)
-	for _, tgt := range []*target{r.ts, r.goTarget} {
+	for _, tgt := range []*target{r.ref, r.goTarget} {
 		go func() {
 			response, err := tgt.do(ctx, spec)
 			results <- namedOutcome{target: tgt, response: response, err: err}
@@ -110,8 +105,8 @@ func (r *runner) stepNamed(ctx context.Context, label string, spec requestSpec) 
 		if outcome.err != nil {
 			requestErrors = append(requestErrors, outcome.target.name+": "+outcome.err.Error())
 		}
-		if outcome.target == r.ts {
-			pair.TS = outcome.response
+		if outcome.target == r.ref {
+			pair.Ref = outcome.response
 		} else {
 			pair.Go = outcome.response
 		}
@@ -123,32 +118,32 @@ func (r *runner) stepNamed(ctx context.Context, label string, spec requestSpec) 
 
 	var problems []string
 	if spec.WantStatus != 0 {
-		if pair.TS.Status != spec.WantStatus || pair.Go.Status != spec.WantStatus {
+		if pair.Ref.Status != spec.WantStatus || pair.Go.Status != spec.WantStatus {
 			problems = append(problems, fmt.Sprintf("expected status %d, got %s=%d %s=%d",
-				spec.WantStatus, r.ts.name, pair.TS.Status, r.goTarget.name, pair.Go.Status))
+				spec.WantStatus, r.ref.name, pair.Ref.Status, r.goTarget.name, pair.Go.Status))
 		}
 	}
-	if pair.TS.Status != pair.Go.Status {
-		problems = append(problems, fmt.Sprintf("status %s=%d %s=%d", r.ts.name, pair.TS.Status, r.goTarget.name, pair.Go.Status))
+	if pair.Ref.Status != pair.Go.Status {
+		problems = append(problems, fmt.Sprintf("status %s=%d %s=%d", r.ref.name, pair.Ref.Status, r.goTarget.name, pair.Go.Status))
 	}
-	if tsType, goType := mediaType(pair.TS.Header.Get("Content-Type")), mediaType(pair.Go.Header.Get("Content-Type")); tsType != goType {
-		problems = append(problems, fmt.Sprintf("Content-Type %s=%q %s=%q", r.ts.name, tsType, r.goTarget.name, goType))
+	if refType, goType := mediaType(pair.Ref.Header.Get("Content-Type")), mediaType(pair.Go.Header.Get("Content-Type")); refType != goType {
+		problems = append(problems, fmt.Sprintf("Content-Type %s=%q %s=%q", r.ref.name, refType, r.goTarget.name, goType))
 	}
 	for _, header := range []string{"Retry-After", "WWW-Authenticate"} {
-		tsPresent, goPresent := pair.TS.Header.Get(header) != "", pair.Go.Header.Get(header) != ""
-		if tsPresent != goPresent {
-			problems = append(problems, fmt.Sprintf("%s presence %s=%t %s=%t", header, r.ts.name, tsPresent, r.goTarget.name, goPresent))
+		refPresent, goPresent := pair.Ref.Header.Get(header) != "", pair.Go.Header.Get(header) != ""
+		if refPresent != goPresent {
+			problems = append(problems, fmt.Sprintf("%s presence %s=%t %s=%t", header, r.ref.name, refPresent, r.goTarget.name, goPresent))
 		}
 	}
-	if tsCookie, goCookie := cookieShape(pair.TS), cookieShape(pair.Go); !reflect.DeepEqual(tsCookie, goCookie) {
-		problems = append(problems, fmt.Sprintf("Set-Cookie shape %s=%v %s=%v", r.ts.name, tsCookie, r.goTarget.name, goCookie))
+	if refCookie, goCookie := cookieShape(pair.Ref), cookieShape(pair.Go); !reflect.DeepEqual(refCookie, goCookie) {
+		problems = append(problems, fmt.Sprintf("Set-Cookie shape %s=%v %s=%v", r.ref.name, refCookie, r.goTarget.name, goCookie))
 	}
 
 	for _, bind := range spec.Binds {
 		for _, item := range []struct {
 			target   *target
 			response *wireResponse
-		}{{r.ts, &pair.TS}, {r.goTarget, &pair.Go}} {
+		}{{r.ref, &pair.Ref}, {r.goTarget, &pair.Go}} {
 			value, ok := jsonPath(item.response.JSON, bind.Path)
 			if !ok {
 				problems = append(problems, fmt.Sprintf("%s response missing bind path %s", item.target.name, bind.Path))
@@ -167,136 +162,49 @@ func (r *runner) stepNamed(ctx context.Context, label string, spec requestSpec) 
 
 	switch {
 	case spec.Frames:
-		tsFrames, tsErr := decodeDownloadFrames(pair.TS.Body)
+		refFrames, refErr := decodeDownloadFrames(pair.Ref.Body)
 		goFrames, goErr := decodeDownloadFrames(pair.Go.Body)
-		if tsErr != nil || goErr != nil {
-			problems = append(problems, fmt.Sprintf("frame decode %s=%v %s=%v", r.ts.name, tsErr, r.goTarget.name, goErr))
-		} else if !reflect.DeepEqual(normalizeFrames(tsFrames, r.ts), normalizeFrames(goFrames, r.goTarget)) {
-			problems = append(problems, fmt.Sprintf("binary frames differ %s=%v %s=%v", r.ts.name, summarizeFrames(tsFrames), r.goTarget.name, summarizeFrames(goFrames)))
+		if refErr != nil || goErr != nil {
+			problems = append(problems, fmt.Sprintf("frame decode %s=%v %s=%v", r.ref.name, refErr, r.goTarget.name, goErr))
+		} else if !reflect.DeepEqual(normalizeFrames(refFrames, r.ref), normalizeFrames(goFrames, r.goTarget)) {
+			problems = append(problems, fmt.Sprintf("binary frames differ %s=%v %s=%v", r.ref.name, summarizeFrames(refFrames), r.goTarget.name, summarizeFrames(goFrames)))
 		}
-	case pair.TS.JSON != nil || pair.Go.JSON != nil:
+	case pair.Ref.JSON != nil || pair.Go.JSON != nil:
 		for _, item := range []struct {
 			name  string
 			value any
-		}{{r.ts.name, pair.TS.JSON}, {r.goTarget.name, pair.Go.JSON}} {
+		}{{r.ref.name, pair.Ref.JSON}, {r.goTarget.name, pair.Go.JSON}} {
 			for _, issue := range validateTimestamps(item.value, r.startedAt) {
 				problems = append(problems, item.name+" "+issue)
 			}
 		}
-		tsJSON := normalizeJSON(pair.TS.JSON, r.ts, r.startedAt)
+		refJSON := normalizeJSON(pair.Ref.JSON, r.ref, r.startedAt)
 		goJSON := normalizeJSON(pair.Go.JSON, r.goTarget, r.startedAt)
-		if !reflect.DeepEqual(tsJSON, goJSON) {
-			problems = append(problems, fmt.Sprintf("JSON differs %s=%s %s=%s", r.ts.name, compactJSON(tsJSON), r.goTarget.name, compactJSON(goJSON)))
+		if !reflect.DeepEqual(refJSON, goJSON) {
+			problems = append(problems, fmt.Sprintf("JSON differs %s=%s %s=%s", r.ref.name, compactJSON(refJSON), r.goTarget.name, compactJSON(goJSON)))
 		}
 		if spec.CheckJSON != nil {
 			for _, item := range []struct {
 				name  string
 				value any
-			}{{r.ts.name, pair.TS.JSON}, {r.goTarget.name, pair.Go.JSON}} {
+			}{{r.ref.name, pair.Ref.JSON}, {r.goTarget.name, pair.Go.JSON}} {
 				for _, issue := range spec.CheckJSON(item.value) {
 					problems = append(problems, item.name+" "+issue)
 				}
 			}
 		}
-	case !bytes.Equal(pair.TS.Body, pair.Go.Body):
-		problems = append(problems, fmt.Sprintf("body differs %s=%s %s=%s", r.ts.name, preview(pair.TS.Body), r.goTarget.name, preview(pair.Go.Body)))
+	case !bytes.Equal(pair.Ref.Body, pair.Go.Body):
+		problems = append(problems, fmt.Sprintf("body differs %s=%s %s=%s", r.ref.name, preview(pair.Ref.Body), r.goTarget.name, preview(pair.Go.Body)))
 	}
 
 	if len(problems) == 0 {
 		pair.OK = true
 		r.result.Matched++
 		fmt.Printf("PASS  %s\n", label)
-	} else if reason, ok := matchAcceptedDeviation(spec.Allow, problems, pair); ok {
-		pair.OK = true
-		r.result.Accepted = append(r.result.Accepted, label+": "+reason+" (observed: "+strings.Join(problems, "; ")+")")
-		fmt.Printf("ALLOW %s\n", label)
 	} else {
 		r.diverge(label, strings.Join(problems, "; "))
 	}
 	return pair
-}
-
-const (
-	allowCapabilityVersion      = "capability-version"
-	allowMalformedAuthorization = "malformed-authorization"
-	allowTombstoneRedelete      = "tombstone-redelete"
-	allowTombstoneStaleVersion  = "tombstone-stale-version"
-	allowLegacyMutationID       = "legacy-mutation-id"
-)
-
-// matchAcceptedDeviation deliberately checks the complete expected shape and
-// problem count. An allowlist entry must not hide a new header, status, body,
-// timestamp, or transport divergence that happens at the same step.
-func matchAcceptedDeviation(kind string, problems []string, pair responsePair) (string, bool) {
-	switch kind {
-	case allowCapabilityVersion:
-		if len(problems) != 1 || !strings.HasPrefix(problems[0], "JSON differs ") ||
-			pair.TS.Status != http.StatusOK || pair.Go.Status != http.StatusOK ||
-			!capabilitiesDifferOnlyByVersion(pair.TS.JSON, pair.Go.JSON) {
-			return "", false
-		}
-		return "accepted implementation version difference (docs/Rewriting the server in Go.md §How Authentication Works)", true
-	case allowMalformedAuthorization:
-		if len(problems) != 2 || pair.TS.Status != http.StatusUnauthorized || pair.Go.Status != http.StatusUnauthorized ||
-			pair.TS.Header.Get("WWW-Authenticate") == "" || pair.Go.Header.Get("WWW-Authenticate") != "" ||
-			!reflect.DeepEqual(pair.TS.JSON, decodeStrict([]byte(`{"error":"session expired or invalid","code":"invalid_session"}`))) ||
-			!reflect.DeepEqual(pair.Go.JSON, decodeStrict([]byte(`{"error":"unauthorized"}`))) {
-			return "", false
-		}
-		return "accepted malformed Authorization behavior (docs/Rewriting the server in Go.md §How Authentication Works)", true
-	case allowTombstoneRedelete:
-		if len(problems) != 1 || pair.TS.Status != http.StatusOK || pair.Go.Status != http.StatusOK {
-			return "", false
-		}
-		tsVersion, tsOK := jsonInt(pair.TS.JSON, "object.version")
-		goVersion, goOK := jsonInt(pair.Go.JSON, "object.version")
-		tsCollection, tsCollectionOK := jsonInt(pair.TS.JSON, "collectionVersion")
-		goCollection, goCollectionOK := jsonInt(pair.Go.JSON, "collectionVersion")
-		tsDeleted, _ := jsonPath(pair.TS.JSON, "object.deleted")
-		goDeleted, _ := jsonPath(pair.Go.JSON, "object.deleted")
-		if !tsOK || !goOK || !tsCollectionOK || !goCollectionOK || tsVersion != goVersion+1 ||
-			tsCollection != goCollection+1 || tsDeleted != true || goDeleted != true {
-			return "", false
-		}
-		return "accepted no-op tombstone behavior (docs/Rewriting the server in Go.md §Delete)", true
-	case allowTombstoneStaleVersion:
-		goCurrentVersion, goCurrentOK := jsonInt(pair.Go.JSON, "currentVersion")
-		goError, _ := jsonPath(pair.Go.JSON, "error")
-		tsDeleted, _ := jsonPath(pair.TS.JSON, "object.deleted")
-		if len(problems) != 3 || pair.TS.Status != http.StatusOK || pair.Go.Status != http.StatusConflict ||
-			goError != "version conflict" || !goCurrentOK || goCurrentVersion <= tombstoneStaleVersion || tsDeleted != true {
-			return "", false
-		}
-		return "accepted tombstone race-guard behavior (docs/Rewriting the server in Go.md §Delete)", true
-	case allowLegacyMutationID:
-		goError, _ := jsonPath(pair.Go.JSON, "error")
-		tsDeleted, _ := jsonPath(pair.TS.JSON, "object.deleted")
-		if len(problems) != 2 || pair.TS.Status != http.StatusCreated || pair.Go.Status != http.StatusBadRequest ||
-			goError != "invalid Mutation-Id" || tsDeleted != false {
-			return "", false
-		}
-		return "accepted legacy Mutation-Id syntax behavior (docs/Rewriting the server in Go.md §Mutation ID format)", true
-	default:
-		return "", false
-	}
-}
-
-func capabilitiesDifferOnlyByVersion(tsValue, goValue any) bool {
-	tsCapability, tsOK := tsValue.(map[string]any)
-	goCapability, goOK := goValue.(map[string]any)
-	if !tsOK || !goOK {
-		return false
-	}
-	tsVersion, tsVersionOK := tsCapability["version"].(string)
-	goVersion, goVersionOK := goCapability["version"].(string)
-	if !tsVersionOK || !goVersionOK || tsVersion == "" || goVersion == "" || tsVersion == goVersion {
-		return false
-	}
-	tsWithoutVersion := maps.Clone(tsCapability)
-	goWithoutVersion := maps.Clone(goCapability)
-	delete(tsWithoutVersion, "version")
-	delete(goWithoutVersion, "version")
-	return reflect.DeepEqual(tsWithoutVersion, goWithoutVersion)
 }
 
 func jsonInt(value any, path string) (int64, bool) {

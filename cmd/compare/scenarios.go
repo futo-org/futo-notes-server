@@ -41,8 +41,8 @@ func (r *runner) run(ctx context.Context, cfg runConfig) error {
 	if err := r.validateScenarios(); err != nil {
 		return err
 	}
-	if r.opts.scenarios["concurrency"] && (!r.opts.engineParity || cfg.authMode != "dev") {
-		return errors.New("concurrency scenario requires -engine-parity -mode dev")
+	if r.opts.scenarios["concurrency"] && cfg.authMode != "dev" {
+		return errors.New("concurrency scenario requires -mode dev")
 	}
 	if r.enabled("capability") {
 		r.scenarioCapability(ctx)
@@ -88,12 +88,12 @@ func (r *runner) run(ctx context.Context, cfg runConfig) error {
 		r.scenarioSSE(ctx)
 	}
 	if r.enabled("objects") || r.enabled("blob-objects") {
-		r.scenarioAcceptedTail(ctx)
+		r.scenarioObjectGuards(ctx)
 	}
 	if r.enabled("collections") {
 		r.scenarioCollectionDelete(ctx)
 	}
-	if r.opts.engineParity && cfg.authMode == "dev" && r.enabled("concurrency") {
+	if cfg.authMode == "dev" && r.enabled("concurrency") {
 		r.scenarioSQLiteConcurrency(ctx)
 	}
 	return nil
@@ -123,7 +123,6 @@ func (r *runner) needsDataScenarios() bool {
 func (r *runner) scenarioCapability(ctx context.Context) {
 	r.step(ctx, "capability", "discovery", requestSpec{
 		Method: http.MethodGet, Path: "/", WantStatus: http.StatusOK,
-		Allow: allowCapabilityVersion,
 	})
 	r.step(ctx, "capability", "health", requestSpec{Method: http.MethodGet, Path: "/health", WantStatus: http.StatusOK})
 }
@@ -154,7 +153,6 @@ func (r *runner) scenarioAuthDev(ctx context.Context) bool {
 	})
 	r.step(ctx, "auth", "malformed authorization", requestSpec{
 		Method: http.MethodGet, Path: "/api/auth", Headers: map[string]string{"Authorization": "Garbage credentials"}, WantStatus: http.StatusUnauthorized,
-		Allow: allowMalformedAuthorization,
 	})
 	// The original token remains valid and is used by the data scenarios.
 	original := r.step(ctx, "auth", "original session remains valid", requestSpec{Method: http.MethodGet, Path: "/api/auth", Auth: phTokenA, WantStatus: http.StatusOK})
@@ -259,7 +257,7 @@ func (r *runner) seedPullLimitFixtures(ctx context.Context) error {
 		target      *target
 		databaseURL string
 		blobDir     string
-	}{{r.ts, r.env.tsDatabaseURL, r.env.tsBlob}, {r.goTarget, r.env.goDatabaseURL, r.env.goBlob}} {
+	}{{r.ref, r.env.refDatabaseURL, r.env.refBlob}, {r.goTarget, r.env.goDatabaseURL, r.env.goBlob}} {
 		if err := seedPullLimitDatabase(ctx, fixture.target, fixture.databaseURL, fixture.blobDir, createdAt); err != nil {
 			return err
 		}
@@ -419,13 +417,13 @@ func (r *runner) scenarioOwnership(ctx context.Context) {
 }
 
 func (r *runner) scenarioSSE(ctx context.Context) {
-	tsCollector, tsErr := openSSE(ctx, r.ts, phTokenA)
+	refCollector, refErr := openSSE(ctx, r.ref, phTokenA)
 	goCollector, goErr := openSSE(ctx, r.goTarget, phTokenA)
-	if tsErr != nil || goErr != nil {
-		r.diverge(r.name+"/sse/connect", fmt.Sprintf("%s=%v %s=%v", r.ts.name, tsErr, r.goTarget.name, goErr))
+	if refErr != nil || goErr != nil {
+		r.diverge(r.name+"/sse/connect", fmt.Sprintf("%s=%v %s=%v", r.ref.name, refErr, r.goTarget.name, goErr))
 		return
 	}
-	defer tsCollector.close()
+	defer refCollector.close()
 	defer goCollector.close()
 	r.step(ctx, "sse", "mutation burst", requestSpec{
 		Method: http.MethodPost, Path: "/api/collections/" + phCollectionA + "/blob-objects", Body: []byte("sse payload"),
@@ -434,12 +432,12 @@ func (r *runner) scenarioSSE(ctx context.Context) {
 			{Path: "object.id", Placeholder: phObjectSSE}, {Path: "object.blob_key", Placeholder: "{{blob_sse}}"},
 		},
 	})
-	tsState, tsErr := tsCollector.waitState(5 * time.Second)
+	refState, refErr := refCollector.waitState(5 * time.Second)
 	goState, goErr := goCollector.waitState(5 * time.Second)
 	label := r.name + "/sse/coalesced checkpoint"
 	r.result.Steps++
-	if !sseCheckpointsMatch(tsState, goState, tsErr, goErr) {
-		r.diverge(label, fmt.Sprintf("%s=%v err=%v %s=%v err=%v", r.ts.name, tsState, tsErr, r.goTarget.name, goState, goErr))
+	if !sseCheckpointsMatch(refState, goState, refErr, goErr) {
+		r.diverge(label, fmt.Sprintf("%s=%v err=%v %s=%v err=%v", r.ref.name, refState, refErr, r.goTarget.name, goState, goErr))
 	} else {
 		r.result.Matched++
 		fmt.Printf("PASS  %s\n", label)
@@ -450,32 +448,26 @@ func (r *runner) scenarioSSE(ctx context.Context) {
 // version 3 by the time the tail runs, so 1 is unambiguously behind it.
 const tombstoneStaleVersion = 1
 
-// Accepted deviations that mutate only one side run after every parity
-// checkpoint so their intentionally different state cannot create cascades.
-func (r *runner) scenarioAcceptedTail(ctx context.Context) {
+// Tombstone and Mutation-Id guards run after every other object checkpoint:
+// they target an object the earlier steps already deleted.
+func (r *runner) scenarioObjectGuards(ctx context.Context) {
 	if r.enabled("objects") {
-		// Unconditional first: TS advances the tombstone once per re-delete, and
-		// allowTombstoneRedelete asserts TS is exactly one version ahead of Go's
-		// no-op. Running the stale guard first would advance TS a second time and
-		// that invariant would no longer describe the pair.
 		r.step(ctx, "objects", "re-delete tombstone is a no-op", requestSpec{
 			Method: http.MethodDelete, Path: "/api/collections/" + phCollectionA + "/objects/" + phObjectOne,
 			Auth: phTokenA, WantStatus: http.StatusOK,
-			Allow: allowTombstoneRedelete,
 		})
 		r.step(ctx, "objects", "stale re-delete is a version conflict", requestSpec{
 			Method: http.MethodDelete,
 			Path: "/api/collections/" + phCollectionA + "/objects/" + phObjectOne +
 				"?version=" + strconv.Itoa(tombstoneStaleVersion),
 			Auth: phTokenA, WantStatus: http.StatusConflict,
-			Allow: allowTombstoneStaleVersion,
 		})
 	}
 	if r.enabled("blob-objects") {
 		r.step(ctx, "blob-objects", "legacy mutation id", requestSpec{
 			Method: http.MethodPost, Path: "/api/collections/" + phCollectionA + "/blob-objects", Body: []byte("legacy mutation payload"),
 			ContentType: "application/octet-stream", Auth: phTokenA, Headers: map[string]string{"Mutation-Id": "legacy mutation id"},
-			Allow: allowLegacyMutationID,
+			WantStatus: http.StatusBadRequest,
 		})
 	}
 }
@@ -507,13 +499,13 @@ func jsonRequestFrames(path string, keys []string, authToken string) requestSpec
 }
 
 func (r *runner) expectBytes(name string, pair responsePair, expected []byte) {
-	if !bytes.Equal(pair.TS.Body, expected) || !bytes.Equal(pair.Go.Body, expected) {
-		r.diverge(r.name+"/"+name, fmt.Sprintf("expected %d bytes; %s=%s %s=%s", len(expected), r.ts.name, preview(pair.TS.Body), r.goTarget.name, preview(pair.Go.Body)))
+	if !bytes.Equal(pair.Ref.Body, expected) || !bytes.Equal(pair.Go.Body, expected) {
+		r.diverge(r.name+"/"+name, fmt.Sprintf("expected %d bytes; %s=%s %s=%s", len(expected), r.ref.name, preview(pair.Ref.Body), r.goTarget.name, preview(pair.Go.Body)))
 	}
 }
 
 // sseCheckpointsMatch reports whether both subscribers settled without error
 // on exactly the same collection versions.
-func sseCheckpointsMatch(tsState, goState map[string]int64, tsErr, goErr error) bool {
-	return tsErr == nil && goErr == nil && maps.Equal(tsState, goState)
+func sseCheckpointsMatch(refState, goState map[string]int64, refErr, goErr error) bool {
+	return refErr == nil && goErr == nil && maps.Equal(refState, goState)
 }

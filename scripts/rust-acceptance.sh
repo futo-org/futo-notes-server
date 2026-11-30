@@ -2,35 +2,25 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: $0 <ts|go> [postgres|sqlite]" >&2
+  echo "usage: $0 [postgres|sqlite]" >&2
   exit 2
 }
 
-target=${1:-}
-engine=${2:-postgres}
-case "$target" in
-  ts|go) ;;
-  *) usage ;;
-esac
+engine=${1:-postgres}
 case "$engine" in
   postgres|sqlite) ;;
   *) usage ;;
 esac
-if [[ "$target" == ts && "$engine" != postgres ]]; then
-  echo "the TypeScript server only supports postgres in this rehearsal" >&2
-  exit 2
-fi
-[[ $# -ge 1 && $# -le 2 ]] || usage
+[[ $# -le 1 ]] || usage
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-ts_repo=${FUTO_TS_SERVER_REPO:-/home/justin/Developer/futo-notes-server}
 client_repo=${FUTO_NOTES_CLIENT_REPO:-/home/justin/Developer/futo-notes}
 postgres_container=${FUTO_POSTGRES_CONTAINER:-futo-notes-postgres}
 postgres_host=${FUTO_POSTGRES_HOST:-localhost}
 postgres_port=${FUTO_POSTGRES_PORT:-5433}
 postgres_password=${FUTO_POSTGRES_PASSWORD:-futo_notes}
 run_id="$(date +%s)_$$"
-database="futo_notes_rust_accept_${target}_${engine}_${run_id}"
+database="futo_notes_rust_accept_${engine}_${run_id}"
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/futo-notes-rust-accept.XXXXXX")
 blob_dir="$scratch/blobs"
 server_log="$scratch/server.log"
@@ -73,12 +63,7 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-required_commands=(cargo curl)
-if [[ "$target" == go ]]; then
-  required_commands+=(go)
-else
-  required_commands+=(bun)
-fi
+required_commands=(cargo curl go)
 if [[ "$engine" == postgres ]]; then
   if [[ "$postgres_container" == direct ]]; then
     required_commands+=(psql)
@@ -104,26 +89,18 @@ if [[ "$engine" == postgres ]]; then
 else
   database_url="sqlite:$scratch/notes.db"
 fi
-if [[ "$target" == go ]]; then
-  (cd "$repo_root" && GOTOOLCHAIN=auto go build -o "$scratch/server" ./cmd/server)
-  (
-    cd "$repo_root"
-    exec env AUTH_MODE=dev PORT=3055 DATABASE_URL="$database_url" BLOB_DIR="$blob_dir" \
-      COOKIE_SECURE=false DEV_UI=false "$scratch/server"
-  ) >"$server_log" 2>&1 &
-else
-  (
-    cd "$ts_repo"
-    exec env AUTH_MODE=dev PORT=3055 DATABASE_URL="$database_url" BLOB_DIR="$blob_dir" \
-      COOKIE_SECURE=false BLOB_GC_ENABLED=false LOG_LEVEL=warn bun src/index.ts
-  ) >"$server_log" 2>&1 &
-fi
+(cd "$repo_root" && GOTOOLCHAIN=auto go build -o "$scratch/server" ./cmd/server)
+(
+  cd "$repo_root"
+  exec env AUTH_MODE=dev PORT=3055 DATABASE_URL="$database_url" BLOB_DIR="$blob_dir" \
+    COOKIE_SECURE=false DEV_UI=false "$scratch/server"
+) >"$server_log" 2>&1 &
 server_pid=$!
 
 healthy=false
 for _ in {1..150}; do
   if ! kill -0 "$server_pid" 2>/dev/null; then
-    echo "$target server exited before becoming healthy" >&2
+    echo "server exited before becoming healthy" >&2
     exit 1
   fi
   if curl --silent --fail --max-time 1 http://127.0.0.1:3055/health >/dev/null; then
@@ -133,11 +110,11 @@ for _ in {1..150}; do
   sleep 0.2
 done
 if [[ "$healthy" != true ]]; then
-  echo "$target server did not become healthy" >&2
+  echo "server did not become healthy" >&2
   exit 1
 fi
 
-echo "running Rust acceptance suite against $target server on $engine"
+echo "running Rust acceptance suite against the server on $engine"
 (
   cd "$client_repo"
   FUTO_TEST_SERVER=http://127.0.0.1:3055 \

@@ -5,7 +5,6 @@ default:
 
 stages:
   - test
-  - adoption
   - build
   - publish
 
@@ -69,7 +68,7 @@ test:go:
   script:
     - go test -race ./...
     - go vet ./...
-    - go run ./cmd/compare -engine-parity -mode dev -postgres "postgres://futo_notes:$POSTGRES_PASSWORD@postgres:5432/futo_notes"
+    - go run ./cmd/compare -mode dev -postgres "postgres://futo_notes:$POSTGRES_PASSWORD@postgres:5432/futo_notes"
 
 lint:go:
   extends: .skip-soak-schedule
@@ -136,55 +135,6 @@ test:api-image:
   script:
     - docker build -f cmd/api/Dockerfile --build-arg VERSION="$CI_COMMIT_SHORT_SHA" -t futo-notes-api:ci .
     - docker image inspect futo-notes-api:ci --format '{{.Architecture}} {{.Size}}'
-
-# This is the cutover gate, not a unit approximation. It creates databases with
-# the current and historical TypeScript servers, drives them with the native
-# Rust sync client, swaps Go in, audits cleanup, and rolls back to TypeScript.
-test:adoption:
-  extends: .skip-soak-schedule
-  stage: adoption
-  image: golang:1.27-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea
-  services:
-    - name: postgres:16@sha256:dd2bf3ce2dc83a81674cf7f217fcfd8a5009a4b325dda5b843bfee82a06cff6f
-      alias: postgres
-  variables:
-    POSTGRES_USER: futo_notes
-    POSTGRES_PASSWORD: ci
-    POSTGRES_DB: futo_notes
-    FUTO_POSTGRES_CONTAINER: direct
-    FUTO_POSTGRES_HOST: postgres
-    FUTO_POSTGRES_PORT: "5432"
-    FUTO_POSTGRES_PASSWORD: ci
-    FUTO_TS_SERVER_REPO: $CI_PROJECT_DIR/.rehearsal/ts-server
-    FUTO_NOTES_CLIENT_REPO: $CI_PROJECT_DIR/.rehearsal/client
-    CARGO_HOME: $CI_PROJECT_DIR/.cargo
-    RUSTUP_HOME: $CI_PROJECT_DIR/.rustup
-    BUN_INSTALL: $CI_PROJECT_DIR/.bun
-  cache:
-    key: adoption-toolchains
-    paths:
-      - .cargo/
-      - .rustup/
-      - .bun/install/cache/
-  before_script:
-    - apt-get update
-    - apt-get install -y --no-install-recommends build-essential curl git jq postgresql-client ripgrep unzip
-    - curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
-    - curl -fsSL https://bun.sh/install | bash
-    - export PATH="$BUN_INSTALL/bin:$CARGO_HOME/bin:$PATH"
-    - mkdir -p .rehearsal
-    - git clone "$CI_REPOSITORY_URL" "$FUTO_TS_SERVER_REPO"
-    - git -C "$FUTO_TS_SERVER_REPO" checkout 5449502
-    - git clone https://gitlab.futo.org/futo-notes/futo-notes.git "$FUTO_NOTES_CLIENT_REPO"
-    - bun install --cwd "$FUTO_TS_SERVER_REPO" --frozen-lockfile
-  script:
-    - export PATH="$BUN_INSTALL/bin:$CARGO_HOME/bin:$PATH"
-    - go run ./cmd/compare -mode all -ts-repo "$FUTO_TS_SERVER_REPO" -postgres "postgres://futo_notes:$FUTO_POSTGRES_PASSWORD@$FUTO_POSTGRES_HOST:$FUTO_POSTGRES_PORT/futo_notes"
-    - ./scripts/rust-acceptance.sh ts
-    - ./scripts/rust-acceptance.sh go
-    - ./scripts/rust-acceptance.sh go sqlite
-    - ./scripts/sqlite-migration-rehearsal.sh
-    - ./scripts/adoption-rehearsal.sh all
 
 build:binaries:
   extends: .skip-soak-schedule
@@ -271,8 +221,8 @@ publish:candidate-image:
     GITLAB_IMAGE: $CI_REGISTRY_IMAGE/server
   needs:
     - test:go
+    - lint:go
     - test:image
-    - test:adoption
   before_script:
     - printf '%s' "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin docker.io
     - printf '%s' "$CI_REGISTRY_PASSWORD" | docker login --username "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
@@ -300,8 +250,8 @@ publish:image:
     GITLAB_IMAGE: $CI_REGISTRY_IMAGE/server
   needs:
     - test:go
+    - lint:go
     - test:image
-    - test:adoption
   before_script:
     - printf '%s' "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin docker.io
     - printf '%s' "$CI_REGISTRY_PASSWORD" | docker login --username "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
@@ -404,7 +354,6 @@ publish:binaries:
   needs:
     - job: build:binaries
       artifacts: true
-    - job: test:adoption
     - job: test:hosted-stack
   script:
     - PACKAGE_URL="$CI_API_V4_URL/projects/$CI_PROJECT_ID/packages/generic/futo-notes-server/$CI_COMMIT_TAG"

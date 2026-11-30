@@ -30,17 +30,16 @@ type runConfig struct {
 }
 
 type environment struct {
-	tmpDir        string
-	db            *sql.DB
-	dbTS          string
-	dbGo          string
-	tsDatabaseURL string
-	goDatabaseURL string
-	tsBlob        string
-	goBlob        string
-	goBinary      string
-	ts            *managedProcess
-	goSrv         *managedProcess
+	tmpDir         string
+	db             *sql.DB
+	dbRef          string
+	refDatabaseURL string
+	goDatabaseURL  string
+	refBlob        string
+	goBlob         string
+	goBinary       string
+	ref            *managedProcess
+	goSrv          *managedProcess
 }
 
 type managedProcess struct {
@@ -80,19 +79,8 @@ func startEnvironment(ctx context.Context, opts options, cfg runConfig) (*enviro
 	if err := requireFreePort(opts.goPort); err != nil {
 		return nil, fmt.Errorf("candidate port: %w", err)
 	}
-	if err := requireFreePort(opts.tsPort); err != nil {
+	if err := requireFreePort(opts.refPort); err != nil {
 		return nil, fmt.Errorf("reference port: %w", err)
-	}
-	if !opts.engineParity {
-		if _, err := exec.LookPath("bun"); err != nil {
-			return nil, fmt.Errorf("bun is required: %w", err)
-		}
-		if info, err := os.Stat(opts.tsRepo); err != nil || !info.IsDir() {
-			return nil, fmt.Errorf("TypeScript repo %q is unavailable", opts.tsRepo)
-		}
-		if err := warnTSDrift(ctx, opts.tsRepo); err != nil {
-			fmt.Printf("warning: unable to check TypeScript source drift: %v\n", err)
-		}
 	}
 
 	tmpDir, err := os.MkdirTemp("", "futo-notes-compare-")
@@ -113,21 +101,9 @@ func startEnvironment(ctx context.Context, opts options, cfg runConfig) (*enviro
 	}
 	runID := strconv.FormatInt(time.Now().UnixNano(), 36)
 	modeName := strings.ReplaceAll(cfg.name, "/", "_")
-	referenceName, candidateName := "ts", "go"
-	if opts.engineParity {
-		referenceName, candidateName = "postgres", "sqlite"
-	}
-	env.dbTS = "futo_notes_cmp_" + referenceName + "_" + modeName + "_" + runID
-	if !opts.engineParity {
-		env.dbGo = "futo_notes_cmp_" + candidateName + "_" + modeName + "_" + runID
-	}
-	for _, name := range []string{env.dbTS, env.dbGo} {
-		if name == "" {
-			continue
-		}
-		if err := createDatabase(ctx, env.db, name); err != nil {
-			return fail(err)
-		}
+	env.dbRef = "futo_notes_cmp_postgres_" + modeName + "_" + runID
+	if err := createDatabase(ctx, env.db, env.dbRef); err != nil {
+		return fail(err)
 	}
 
 	env.goBinary = filepath.Join(tmpDir, "server")
@@ -136,9 +112,9 @@ func startEnvironment(ctx context.Context, opts options, cfg runConfig) (*enviro
 	if output, err := build.CombinedOutput(); err != nil {
 		return fail(fmt.Errorf("building Go server: %w\n%s", err, output))
 	}
-	env.tsBlob = filepath.Join(tmpDir, "blobs-ts")
-	env.goBlob = filepath.Join(tmpDir, "blobs-go")
-	if err := os.MkdirAll(env.tsBlob, 0o700); err != nil {
+	env.refBlob = filepath.Join(tmpDir, "blobs-postgres")
+	env.goBlob = filepath.Join(tmpDir, "blobs-sqlite")
+	if err := os.MkdirAll(env.refBlob, 0o700); err != nil {
 		return fail(err)
 	}
 	if err := os.MkdirAll(env.goBlob, 0o700); err != nil {
@@ -150,39 +126,29 @@ func startEnvironment(ctx context.Context, opts options, cfg runConfig) (*enviro
 		"LOG_LEVEL": "warn", "DEV_UI": "false", "FUTO_NOTES_PASSWORD": cfg.password,
 		"FUTO_NOTES_PASSWORD_HASH": cfg.passwordHash,
 	}
-	tsEnv := maps.Clone(common)
-	env.tsDatabaseURL = databaseURL(opts.adminURL, env.dbTS)
-	tsEnv["DATABASE_URL"] = env.tsDatabaseURL
-	tsEnv["PORT"] = strconv.Itoa(opts.tsPort)
-	tsEnv["BLOB_DIR"] = env.tsBlob
+	refEnv := maps.Clone(common)
+	env.refDatabaseURL = databaseURL(opts.adminURL, env.dbRef)
+	refEnv["DATABASE_URL"] = env.refDatabaseURL
+	refEnv["PORT"] = strconv.Itoa(opts.refPort)
+	refEnv["BLOB_DIR"] = env.refBlob
 	goEnv := maps.Clone(common)
-	if opts.engineParity {
-		env.goDatabaseURL = "sqlite:" + filepath.Join(tmpDir, "notes.db")
-	} else {
-		env.goDatabaseURL = databaseURL(opts.adminURL, env.dbGo)
-	}
+	env.goDatabaseURL = "sqlite:" + filepath.Join(tmpDir, "notes.db")
 	goEnv["DATABASE_URL"] = env.goDatabaseURL
 	goEnv["PORT"] = strconv.Itoa(opts.goPort)
 	goEnv["BLOB_DIR"] = env.goBlob
-	if opts.engineParity {
-		goEnv["DEV_UI"] = "true"
-	}
+	goEnv["DEV_UI"] = "true"
 
-	if opts.engineParity {
-		env.ts, err = startProcess("postgres", ".", filepath.Join(tmpDir, "postgres.log"), tsEnv, env.goBinary)
-	} else {
-		env.ts, err = startProcess("ts", opts.tsRepo, filepath.Join(tmpDir, "ts.log"), tsEnv, "bun", "src/index.ts")
-	}
+	env.ref, err = startProcess("postgres", ".", filepath.Join(tmpDir, "postgres.log"), refEnv, env.goBinary)
 	if err != nil {
 		return fail(err)
 	}
-	env.goSrv, err = startProcess(candidateName, ".", filepath.Join(tmpDir, candidateName+".log"), goEnv, env.goBinary)
+	env.goSrv, err = startProcess("sqlite", ".", filepath.Join(tmpDir, "sqlite.log"), goEnv, env.goBinary)
 	if err != nil {
 		return fail(err)
 	}
 	healthResults := make(chan error, 2)
 	go func() {
-		healthResults <- waitHealthy(ctx, env.ts, fmt.Sprintf("http://127.0.0.1:%d", opts.tsPort), opts.healthWait)
+		healthResults <- waitHealthy(ctx, env.ref, fmt.Sprintf("http://127.0.0.1:%d", opts.refPort), opts.healthWait)
 	}()
 	go func() {
 		healthResults <- waitHealthy(ctx, env.goSrv, fmt.Sprintf("http://127.0.0.1:%d", opts.goPort), opts.healthWait)
@@ -252,7 +218,7 @@ func waitHealthy(ctx context.Context, process *managedProcess, baseURL string, t
 
 func (e *environment) close(ctx context.Context, keep bool) error {
 	var errs []error
-	for _, process := range []*managedProcess{e.ts, e.goSrv} {
+	for _, process := range []*managedProcess{e.ref, e.goSrv} {
 		if process != nil {
 			if err := process.stop(); err != nil {
 				errs = append(errs, err)
@@ -263,15 +229,13 @@ func (e *environment) close(ctx context.Context, keep bool) error {
 		if e.tmpDir != "" {
 			fmt.Printf("kept artifacts: %s\n", e.tmpDir)
 		}
-		if e.dbTS != "" || e.dbGo != "" {
-			fmt.Printf("kept databases: %s %s\n", e.dbTS, e.dbGo)
+		if e.dbRef != "" {
+			fmt.Printf("kept database: %s\n", e.dbRef)
 		}
 	} else {
-		for _, name := range []string{e.dbTS, e.dbGo} {
-			if name != "" && e.db != nil {
-				if err := dropDatabase(ctx, e.db, name); err != nil {
-					errs = append(errs, err)
-				}
+		if e.dbRef != "" && e.db != nil {
+			if err := dropDatabase(ctx, e.db, e.dbRef); err != nil {
+				errs = append(errs, err)
 			}
 		}
 		if e.tmpDir != "" {
@@ -357,20 +321,6 @@ func requireFreePort(port int) error {
 		return fmt.Errorf("port %d is occupied (stop that process or choose another port): %w", port, err)
 	}
 	return listener.Close()
-}
-
-func warnTSDrift(ctx context.Context, repo string) error {
-	cmd := exec.CommandContext(ctx, "git", "diff", "--quiet", "main", "--", "src")
-	cmd.Dir = repo
-	if err := cmd.Run(); err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
-			fmt.Printf("warning: TypeScript src differs from main in %s\n", repo)
-			return nil
-		}
-		return err
-	}
-	return nil
 }
 
 func tail(path string) string {
