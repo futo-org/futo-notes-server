@@ -4,8 +4,7 @@ Self-hosted encrypted sync for FUTO Notes. Your notes are encrypted on your
 device before they are uploaded, so this server stores opaque encrypted blobs
 and never sees their contents. It is single-user: one sync password, one vault,
 no accounts to manage. New installs need no database server, only a directory on
-disk. This implementation is wire- and storage-compatible with the previous
-TypeScript server, so existing clients and existing data keep working.
+disk.
 
 ## Install with one command
 
@@ -191,16 +190,9 @@ docker compose -f docker-compose.production.yml start server
 
 Back up `.env` alongside it, since it holds your sync password.
 
-## Existing TypeScript installations
+## Existing Postgres installations
 
-Upgrade to the Go image while staying on Postgres: keep the same
-`DATABASE_URL`, blob directory, and password or password hash. The Go server
-uses the same schema, session tokens, blob layout and HTTP API, applies any
-missing migrations at boot, and warns once for each environment variable it no
-longer uses. Back up the database and the blob directory together before you
-start — they are one logical data set.
-
-Afterward, one command moves you to SQLite; see
+One command moves a Postgres install to SQLite; see
 [Moving your server from Postgres to SQLite](docs/Postgres%20to%20SQLite%20migration.md).
 
 ---

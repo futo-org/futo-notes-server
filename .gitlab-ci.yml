@@ -68,7 +68,7 @@ test:go:
   script:
     - go test -race ./...
     - go vet ./...
-    - go run ./cmd/compare -engine-parity -mode dev -postgres "postgres://futo_notes:$POSTGRES_PASSWORD@postgres:5432/futo_notes"
+    - go run ./cmd/compare -mode dev -postgres "postgres://futo_notes:$POSTGRES_PASSWORD@postgres:5432/futo_notes"
 
 lint:go:
   extends: .skip-soak-schedule

@@ -48,19 +48,17 @@ Run the compatibility gates before release:
 
 ```bash
 GOTOOLCHAIN=auto go run ./cmd/compare -mode all
-GOTOOLCHAIN=auto go run ./cmd/compare -engine-parity -mode dev
-./scripts/rust-acceptance.sh ts
-./scripts/rust-acceptance.sh go
-./scripts/rust-acceptance.sh go sqlite
+./scripts/rust-acceptance.sh postgres
+./scripts/rust-acceptance.sh sqlite
 ./scripts/sqlite-migration-rehearsal.sh
-./scripts/adoption-rehearsal.sh all
 ./scripts/compose-rehearsal.sh
 ./scripts/sqlite-switch-rehearsal.sh
 ```
 
-The adoption rehearsal requires local TypeScript-server and FUTO Notes client
-checkouts; override their locations with `FUTO_TS_SERVER_REPO` and
-`FUTO_NOTES_CLIENT_REPO`.
+`cmd/compare` runs the server on Postgres and on SQLite side by side and
+reports every client-visible difference; CI runs its dev mode in `test:go`.
+The Rust acceptance and SQLite migration rehearsals need a FUTO Notes client
+checkout; override its location with `FUTO_NOTES_CLIENT_REPO`.
 
 `sqlite-switch-rehearsal.sh` runs `migrate-to-sqlite.sh` — the one command a
 self-hoster uses to move off Postgres — against a Postgres install that
