@@ -221,6 +221,7 @@ publish:candidate-image:
     GITLAB_IMAGE: $CI_REGISTRY_IMAGE/server
   needs:
     - test:go
+    - lint:go
     - test:image
   before_script:
     - printf '%s' "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin docker.io
@@ -249,6 +250,7 @@ publish:image:
     GITLAB_IMAGE: $CI_REGISTRY_IMAGE/server
   needs:
     - test:go
+    - lint:go
     - test:image
   before_script:
     - printf '%s' "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin docker.io
