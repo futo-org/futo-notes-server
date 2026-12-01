@@ -100,13 +100,16 @@ mise run docker:stop      # add -v to drop the Postgres volume
 | mock-resend | 8093 | Resend's `POST /emails` (any bearer key), relayed to Mailpit over SMTP (`cmd/mock-resend`) |
 | storage (us-east, eu-central, ap-southeast) | 3015, 3016, 3017 | profile `services` or `mise run storage:dev`; see below |
 
-The mock OIDC issuer (`cmd/mock-oidc`) logs in any subject. In a browser,
+The mock OIDC issuer (`cmd/mock-oidc`) logs in any subject, and mimics what
+the API relies on of Clerk, the production issuer (no `end_session_endpoint`,
+`prompt=login`, `max_age`). In a browser,
 `/authorize` shows a sign-in form; scripts can call `/test/authorize` with the
 same query plus `sub=` (optionally `email=`, `name=`) to get a code with no UI.
 PKCE (S256) is mandatory. ID tokens carry `auth_time`: both the form and
 `/test/authorize` record a fresh sign-in, so it is the time of the request.
 `/test/authorize`'s `auth_time=<unix seconds>` forces the claim, to test a
-provider that answers with an old SSO session or ignores `max_age`. Go tests can run it in-process with
+provider that answers with an old session or ignores `prompt=login` and
+`max_age`. Go tests can run it in-process with
 `mockoidctest.Start`.
 
 Token keys are Ed25519 PEM blocks with a `kid` header; `mise run keygen -kid
@@ -368,14 +371,20 @@ cookie and lands back on `/dashboard`. The dev page links there too.
 
 - First visit with no region: choose one (offered once; it cannot change).
 - Overview: name, email, region, usage, and a banner with the purge date and
-  **Cancel deletion** while a deletion is pending.
+  **Cancel deletion** while a deletion is pending. **Manage FUTO account**
+  opens Clerk's UserProfile in place when `CLERK_PUBLISHABLE_KEY` is set, or
+  links to `ACCOUNT_URL`; with mock-oidc neither is set, so it is absent.
+- Sign out (header) ends the Notes session and goes on to `/account/sign-out`,
+  which ends the browser's Clerk session too (with a publishable key) and
+  offers to sign in again with `prompt=login`.
 - Devices: every session with the device name the app signed in with (else
   its user agent) and UTC times; **Sign out** on any
   device but this one (this browser signs out from the header instead).
 - Delete account: explains the 30-day grace and needs `DELETE` typed to
   confirm; every other device is signed out at once. It needs a sign-in
   within the last 10 minutes: otherwise the page offers **Sign in again**
-  (`/api/auth/oidc/start?reauthenticate=true`, which sends `max_age=0`),
+  (`/api/auth/oidc/start?reauthenticate=true`, which sends `prompt=login`
+  and `max_age=0`),
   which refreshes this browser's session and comes back to the confirmation.
 
 Pages are `html/template` under `internal/hosted/api/dashboard/templates`;
