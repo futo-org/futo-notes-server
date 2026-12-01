@@ -215,7 +215,6 @@ up() {
     MOCK_OIDC_CLIENT_ID=notes-test \
     MOCK_OIDC_CLIENT_SECRET=notes-test-secret \
     MOCK_OIDC_REDIRECT_URIS="$api_url/api/auth/oidc/callback" \
-    MOCK_OIDC_POST_LOGOUT_REDIRECT_URIS="$api_url/" \
     LOG_LEVEL=debug
 
   local i region storage_urls=() sep=

@@ -10,6 +10,14 @@
 <div><dt>Name</dt><dd>{{.Account.User.Name}}</dd></div>
 <div><dt>Email</dt><dd>{{.Account.User.Email}}</dd></div>
 </dl>
+{{if .Clerk -}}
+<div data-clerk-root>
+<p><button type="button" class="secondary" data-clerk-profile data-sub="{{.Account.Subject}}">Manage FUTO account</button></p>
+{{template "clerk-states" .}}
+</div>
+{{- else if .AccountURL -}}
+<p><a class="button secondary" href="{{.AccountURL}}" target="_blank" rel="noopener">Manage FUTO account</a></p>
+{{- end}}
 </div>
 </section>
 {{with .Billing}}{{template "billing" $}}{{end -}}

@@ -124,7 +124,6 @@ func startStack(t *testing.T, apiEnv ...string) *stack {
 		"MOCK_OIDC_CLIENT_ID="+oidcClientID,
 		"MOCK_OIDC_CLIENT_SECRET="+oidcClientSecret,
 		"MOCK_OIDC_REDIRECT_URIS="+s.apiURL+"/api/auth/oidc/callback",
-		"MOCK_OIDC_POST_LOGOUT_REDIRECT_URIS="+s.apiURL+"/",
 		"LOG_LEVEL=debug")
 
 	apiPublicKeys := readFile(t, root, "dev/hosted-keys/api.pub.pem")

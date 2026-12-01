@@ -381,7 +381,7 @@ func TestDashboardSignOut(t *testing.T) {
 	h := newHarness(t)
 	browser := h.regionBrowser()
 	res := browser.submit("/dashboard/sign-out", nil)
-	expectRedirect(t, res, "/dashboard/sign-in")
+	expectRedirect(t, res, "/account/sign-out")
 	if cookie := sessionCookie(t, res); cookie == nil || cookie.MaxAge >= 0 {
 		t.Fatalf("sign-out cookie = %v", res.header.Values("Set-Cookie"))
 	}
@@ -649,7 +649,7 @@ func TestDashboardParity(t *testing.T) {
 		}},
 		{"POST /dashboard/sign-out", "POST /api/auth/logout", func(t *testing.T) {
 			viaDashboard := h.regionBrowser()
-			expectRedirect(t, viaDashboard.submit("/dashboard/sign-out", nil), "/dashboard/sign-in")
+			expectRedirect(t, viaDashboard.submit("/dashboard/sign-out", nil), "/account/sign-out")
 			expectHostedError(t, viaDashboard.do(http.MethodGet, "/api/account", nil), http.StatusUnauthorized, "unauthorized")
 
 			viaAPI := h.regionBrowser()

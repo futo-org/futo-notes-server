@@ -7,7 +7,6 @@
 //	MOCK_OIDC_CLIENT_SECRET              its secret (default notes-dev-secret)
 //	MOCK_OIDC_REDIRECT_URIS              comma-separated, matched exactly
 //	                                     (default http://localhost:3005/api/auth/oidc/callback)
-//	MOCK_OIDC_POST_LOGOUT_REDIRECT_URIS  comma-separated (default http://localhost:3005/)
 //	LOG_LEVEL                            trace, debug, info (default), warn, error,
 //	                                     fatal, panic or disabled
 //	LOG_FORMAT                           json or pretty (default json)
@@ -54,11 +53,10 @@ func main() {
 		log.Fatal().Msg("MOCK_OIDC_PORT must be a number between 1000 and 65535")
 	}
 	provider, err := mockoidc.New(mockoidc.Config{
-		Issuer:                 envOr("MOCK_OIDC_ISSUER", "http://localhost:8092"),
-		ClientID:               envOr("MOCK_OIDC_CLIENT_ID", "notes-dev"),
-		ClientSecret:           envOr("MOCK_OIDC_CLIENT_SECRET", "notes-dev-secret"),
-		RedirectURIs:           envList("MOCK_OIDC_REDIRECT_URIS", "http://localhost:3005/api/auth/oidc/callback"),
-		PostLogoutRedirectURIs: envList("MOCK_OIDC_POST_LOGOUT_REDIRECT_URIS", "http://localhost:3005/"),
+		Issuer:       envOr("MOCK_OIDC_ISSUER", "http://localhost:8092"),
+		ClientID:     envOr("MOCK_OIDC_CLIENT_ID", "notes-dev"),
+		ClientSecret: envOr("MOCK_OIDC_CLIENT_SECRET", "notes-dev-secret"),
+		RedirectURIs: envList("MOCK_OIDC_REDIRECT_URIS", "http://localhost:3005/api/auth/oidc/callback"),
 	})
 	if err != nil {
 		log.Fatal().Err(err).Msg("invalid configuration")

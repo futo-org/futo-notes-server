@@ -1,0 +1,25 @@
+{{define "title"}}Signed out{{end}}
+
+{{define "main" -}}
+{{with .FUTOAccount -}}
+<section class="sign-in"{{if $.Clerk}} data-clerk-sign-out-page data-return-url="{{.ReturnURL}}"{{end}}>
+<img src="/dashboard/static/icon-128.png" alt="" width="72" height="72">
+{{if $.Clerk -}}
+<div data-signing-out>
+<h1>Signing out…</h1>
+<p class="muted" role="status">Signing out of your FUTO account in this browser.</p>
+<noscript><p class="alert">Signing out of your FUTO account needs JavaScript.</p></noscript>
+</div>
+{{- end}}
+<div data-signed-out{{if $.Clerk}} hidden{{end}}>
+<h1>Signed out of FUTO Notes</h1>
+{{if $.Clerk}}<p data-signed-out-futo hidden>Signed out of your FUTO account in this browser.</p>{{end}}
+{{with .ReturnURL -}}
+<p><a class="button" href="{{.}}">Back to the app</a></p>
+{{- else -}}
+<p><a class="button" href="{{.SignInURL}}">Sign in to FUTO Notes</a></p>
+{{- end}}
+</div>
+</section>
+{{- end}}
+{{- end}}

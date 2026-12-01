@@ -1,17 +1,20 @@
 // Package mockoidc is a development OpenID Connect issuer that logs in any
-// subject. It mimics the parts of Zitadel the hosted API relies on: discovery,
-// RS256 ID tokens behind a JWKS, the authorization code flow with mandatory
-// S256 PKCE, a confidential client using client_secret_basic, userinfo, and
-// RP-initiated logout.
+// subject. It mimics the parts of Clerk, the customer identity provider, the
+// hosted API relies on: discovery, RS256 ID tokens behind a JWKS, the
+// authorization code flow with mandatory S256 PKCE, a confidential client
+// using client_secret_basic, userinfo, prompt=login and max_age. Like Clerk
+// it has no end_session_endpoint: signing out of the provider is not part of
+// OIDC there.
 //
 // Two ways to get a code: GET /authorize shows a small HTML form for manual
 // browser use, and GET /test/authorize issues a code for the given sub with no
 // UI, for tests and scripts. Never expose it beyond local development.
 //
-// Both record a fresh sign-in: the ID token's auth_time is when the code was
-// issued. /test/authorize's auth_time parameter (Unix seconds) overrides the
-// claim, to play a provider that answers with an older SSO session or ignores
-// max_age.
+// It keeps no session, so every sign-in is fresh, as prompt=login and
+// max_age=0 ask: the ID token's auth_time is when the code was issued.
+// /test/authorize's auth_time parameter (Unix seconds) overrides the claim,
+// to play a provider that answers with an older session or ignores
+// prompt=login and max_age.
 //
 // Every email is verified unless the login says email_verified=false (the
 // form's checkbox, or /test/authorize's parameter), to play a provider that
@@ -52,10 +55,8 @@ type Config struct {
 	Issuer       string
 	ClientID     string
 	ClientSecret string
-	// RedirectURIs and PostLogoutRedirectURIs are matched exactly, as Zitadel
-	// does.
-	RedirectURIs           []string
-	PostLogoutRedirectURIs []string
+	// RedirectURIs are matched exactly, as Clerk does.
+	RedirectURIs []string
 }
 
 // Identity is what a login asserts about the user.
@@ -133,7 +134,6 @@ func (p *Provider) Handler() http.Handler {
 	r.Post("/token", p.token)
 	r.Get("/userinfo", p.userinfo)
 	r.Post("/userinfo", p.userinfo)
-	r.Get("/end_session", p.endSession)
 
 	if path := issuerPath(p.cfg.Issuer); path != "" {
 		outer := chi.NewRouter()
@@ -193,6 +193,11 @@ func (p *Provider) parseAuthRequest(q url.Values) (authRequest, error) {
 		if err != nil || seconds < 0 {
 			return authRequest{}, fmt.Errorf("max_age must be a non-negative integer, got %q", value)
 		}
+	}
+	// login is the only prompt the API sends; with no session to reuse,
+	// every sign-in already honours it.
+	if prompt := q.Get("prompt"); prompt != "" && prompt != "login" {
+		return authRequest{}, fmt.Errorf("prompt must be login, got %q", prompt)
 	}
 	return req, nil
 }
@@ -403,27 +408,6 @@ func (p *Provider) userinfo(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, scopedClaims(tok.identity, tok.scopes))
 }
 
-func (p *Provider) endSession(w http.ResponseWriter, r *http.Request) {
-	target := r.URL.Query().Get("post_logout_redirect_uri")
-	if target == "" {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		fmt.Fprintln(w, "Signed out.")
-		return
-	}
-	if !slices.Contains(p.cfg.PostLogoutRedirectURIs, target) {
-		http.Error(w, fmt.Sprintf("post_logout_redirect_uri %q is not registered", target), http.StatusBadRequest)
-		return
-	}
-	if state := r.URL.Query().Get("state"); state != "" {
-		u, _ := url.Parse(target)
-		q := u.Query()
-		q.Set("state", state)
-		u.RawQuery = q.Encode()
-		target = u.String()
-	}
-	http.Redirect(w, r, target, http.StatusFound)
-}
-
 func (p *Provider) discovery(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"issuer":                                p.cfg.Issuer,
@@ -431,7 +415,6 @@ func (p *Provider) discovery(w http.ResponseWriter, _ *http.Request) {
 		"token_endpoint":                        p.endpoint("/token"),
 		"userinfo_endpoint":                     p.endpoint("/userinfo"),
 		"jwks_uri":                              p.endpoint("/jwks"),
-		"end_session_endpoint":                  p.endpoint("/end_session"),
 		"response_types_supported":              []string{"code"},
 		"grant_types_supported":                 []string{"authorization_code"},
 		"subject_types_supported":               []string{"public"},

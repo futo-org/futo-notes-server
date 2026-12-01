@@ -21,7 +21,8 @@ import (
 var devUIHTML []byte
 
 // handleDevUI serves a page for exercising the hosted API by hand: dashboard
-// and app sign-in, account, region, devices, deletion, storage tokens,
+// and app sign-in (prompt=login too), the FUTO account pages, account,
+// region, devices, deletion, storage tokens,
 // receipt-backed object writes, batch upload and claim, vault key material
 // with its recovery envelope, the pairing relay, billing (mock checkout,
 // synthetic subscription events, the lapse clock), the jobs, and the lapse

@@ -114,6 +114,8 @@ func (s *Store) UpdateUser(ctx context.Context, id Identity) (auth.User, error) 
 // Account is a user's profile, region, deletion status and usage.
 type Account struct {
 	User auth.User
+	// Subject is the user's OIDC sub.
+	Subject string
 	// RegionID is "" until the user chooses a region.
 	RegionID string
 	// DeletionRequestedAt and PurgeAt are set while a deletion is pending.
@@ -130,13 +132,13 @@ type Account struct {
 func (s *Store) Account(ctx context.Context, userID string) (Account, error) {
 	var a Account
 	var region sql.NullString
-	err := s.database.QueryRowContext(ctx, `SELECT u.id, u.email, u.name, u.region_id,
+	err := s.database.QueryRowContext(ctx, `SELECT u.id, u.sub, u.email, u.name, u.region_id,
 			u.deletion_requested_at, u.purge_at,
 			(SELECT count(*) FROM collections c WHERE c.user_id = u.id),
 			(SELECT count(*) FROM blob_ledger b WHERE b.user_id = u.id),
 			(SELECT coalesce(sum(b.size_bytes), 0) FROM blob_ledger b WHERE b.user_id = u.id)
 		FROM users u WHERE u.id = $1`, userID).
-		Scan(&a.User.ID, &a.User.Email, &a.User.Name, &region, &a.DeletionRequestedAt, &a.PurgeAt,
+		Scan(&a.User.ID, &a.Subject, &a.User.Email, &a.User.Name, &region, &a.DeletionRequestedAt, &a.PurgeAt,
 			&a.Collections, &a.Blobs, &a.StoredBytes)
 	if err != nil {
 		return Account{}, err

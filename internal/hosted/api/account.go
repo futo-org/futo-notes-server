@@ -32,10 +32,13 @@ func (s *Server) handleRegions(w http.ResponseWriter, r *http.Request) {
 	httputil.WriteJSON(w, r, http.StatusOK, regions)
 }
 
-// accountResponse is the body of the account endpoints. Region and Deletion
-// are null until a region is chosen and while no deletion is pending.
+// accountResponse is the body of the account endpoints. Sub is the
+// account's OIDC subject, which an app compares with the identity
+// provider's own session in the browser. Region and Deletion are null until
+// a region is chosen and while no deletion is pending.
 type accountResponse struct {
 	User     auth.User         `json:"user"`
+	Sub      string            `json:"sub"`
 	Region   *regionResponse   `json:"region"`
 	Deletion *deletionResponse `json:"deletion"`
 	Usage    usageResponse     `json:"usage"`
@@ -61,6 +64,7 @@ func (s *Server) writeAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	response := accountResponse{
 		User:  a.User,
+		Sub:   a.Subject,
 		Usage: usageResponse{Collections: a.Collections, Blobs: a.Blobs, StoredBytes: a.StoredBytes},
 	}
 	if region, ok := s.regions[a.RegionID]; ok {

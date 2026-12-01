@@ -2,6 +2,7 @@ package mockoidc_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"html"
 	"io"
@@ -26,15 +27,13 @@ const (
 	testClientID     = "notes-test-client"
 	testClientSecret = "notes test secret"
 	testRedirect     = "http://app.test/api/auth/oidc/callback"
-	testPostLogout   = "http://app.test/"
 )
 
 func testConfig() mockoidc.Config {
 	return mockoidc.Config{
-		ClientID:               testClientID,
-		ClientSecret:           testClientSecret,
-		RedirectURIs:           []string{testRedirect},
-		PostLogoutRedirectURIs: []string{testPostLogout},
+		ClientID:     testClientID,
+		ClientSecret: testClientSecret,
+		RedirectURIs: []string{testRedirect},
 	}
 }
 
@@ -284,10 +283,11 @@ func TestTestAuthorizeSignsInAfresh(t *testing.T) {
 		t.Fatalf("forced auth_time = %d, want %d", got, stale)
 	}
 	// Otherwise every sign-in is recorded as now, even for a subject that
-	// signed in before and with no max_age. auth_time has whole seconds, so
+	// signed in before and with no max_age or prompt. auth_time has whole seconds, so
 	// wait one out between sign-ins.
 	first := authTimeOf(t, srv, rp, "user-2", nil)
-	for _, extra := range []url.Values{nil, {"max_age": {"3600"}}, {"max_age": {"0"}}} {
+	for _, extra := range []url.Values{nil, {"max_age": {"3600"}}, {"max_age": {"0"}}, {"prompt": {"login"}},
+		{"prompt": {"login"}, "max_age": {"0"}}} {
 		time.Sleep(1100 * time.Millisecond)
 		before := time.Now().Unix()
 		if got := authTimeOf(t, srv, rp, "user-2", extra); got < before || got <= first {
@@ -366,6 +366,7 @@ func TestAuthorizeRejects(t *testing.T) {
 		"implicit flow":         func(q url.Values) { q.Set("response_type", "token") },
 		"negative max_age":      func(q url.Values) { q.Set("max_age", "-1") },
 		"non-numeric max_age":   func(q url.Values) { q.Set("max_age", "soon") },
+		"unsupported prompt":    func(q url.Values) { q.Set("prompt", "consent") },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -395,25 +396,29 @@ func TestUserinfoRejectsUnknownToken(t *testing.T) {
 	}
 }
 
-func TestEndSession(t *testing.T) {
+// TestNoEndSession checks the issuer, like Clerk, offers no RP-initiated
+// logout.
+func TestNoEndSession(t *testing.T) {
 	srv := mockoidctest.Start(t, testConfig())
-
-	resp, err := noRedirects.Get(srv.URL + "/end_session?" + url.Values{"post_logout_redirect_uri": {testPostLogout}, "state": {"bye"}}.Encode())
+	var discovery map[string]any
+	resp, err := http.Get(srv.URL + "/.well-known/openid-configuration")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if err := json.NewDecoder(resp.Body).Decode(&discovery); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := discovery["end_session_endpoint"]; ok {
+		t.Errorf("discovery has end_session_endpoint: %v", discovery)
+	}
+	resp, err = noRedirects.Get(srv.URL + "/end_session")
 	if err != nil {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != testPostLogout+"?state=bye" {
-		t.Errorf("status %d location %q", resp.StatusCode, resp.Header.Get("Location"))
-	}
-
-	resp, err = noRedirects.Get(srv.URL + "/end_session?post_logout_redirect_uri=" + url.QueryEscape("http://evil.test/"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Errorf("unregistered post-logout redirect: status %d, want 400", resp.StatusCode)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("/end_session status %d, want 404", resp.StatusCode)
 	}
 }
 

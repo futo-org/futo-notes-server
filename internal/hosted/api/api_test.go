@@ -24,6 +24,7 @@ type accountBody struct {
 		Email string `json:"email"`
 		Name  string `json:"name"`
 	} `json:"user"`
+	Sub    string `json:"sub"`
 	Region *struct {
 		ID       string `json:"id"`
 		Endpoint string `json:"endpoint"`

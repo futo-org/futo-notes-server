@@ -67,6 +67,7 @@ var dashboardAssets = map[string]string{
 	"Barlow-600-latin-ext.woff2": cacheForever,
 	"dashboard.css":              cacheCheck,
 	"checkout.js":                cacheCheck,
+	"account.js":                 cacheCheck,
 	"icon-32.png":                cacheCheck,
 	"icon-128.png":               cacheCheck,
 }
@@ -98,7 +99,7 @@ func parseDashboardPages() map[string]*template.Template {
 	}
 	layout := template.Must(template.New("").Funcs(funcs).ParseFS(dashboardFiles, "dashboard/templates/layout.html"))
 	pages := map[string]*template.Template{}
-	for _, name := range []string{"sign-in", "region", "overview", "devices", "delete", "error", "checkout"} {
+	for _, name := range []string{"sign-in", "region", "overview", "devices", "delete", "error", "checkout", "account", "account-sign-out"} {
 		pages[name] = template.Must(template.Must(layout.Clone()).ParseFS(dashboardFiles, "dashboard/templates/"+name+".html"))
 	}
 	return pages
@@ -176,6 +177,13 @@ type dashboardView struct {
 	Subscribed string
 	// PendingURL is reloaded every few seconds while a payment clears.
 	PendingURL string
+	// Clerk makes the page load clerk-js, for the FUTO account, and serves
+	// it clerkCSP.
+	Clerk *config.Clerk
+	// FUTOAccount is what the FUTO account pages show.
+	FUTOAccount *futoAccountView
+	// AccountURL is where Manage FUTO account links without Clerk.
+	AccountURL string
 }
 
 type dashboardDevice struct {
@@ -213,6 +221,8 @@ func (s *Server) dashboardRoutes(r chi.Router) {
 		d.Use(dashboardHeaders)
 		d.Get(dashboardPath+"/static/{name}", handleDashboardAsset)
 		d.Get(signInPath, handleDashboardSignIn)
+		d.Get(accountPath, s.handleAccountPage)
+		d.Get(accountSignOutPath, s.handleAccountSignOutPage)
 		d.Get(checkoutLinkPath+"/{token}", s.handleCheckoutLinkPage)
 		d.Post(checkoutLinkPath+"/{token}", s.handleCheckoutLinkCountry)
 		d.Post(checkoutLinkPath+"/{token}/session", s.handleCheckoutLinkSession)
@@ -351,11 +361,17 @@ func view(r *http.Request, nav string) dashboardView {
 
 // renderDashboard answers 200 with page: the whole document, or for htmx
 // just the part inside #page. A page that hosts custom checkout is served
-// checkoutCSP instead of the strict policy.
+// checkoutCSP instead of the strict policy, and one that loads clerk-js
+// that policy widened by clerkCSP.
 func renderDashboard(w http.ResponseWriter, r *http.Request, page string, v dashboardView) {
+	csp := dashboardCSP
 	if v.CheckoutHost != nil {
-		w.Header().Set("Content-Security-Policy", checkoutCSP)
+		csp = checkoutCSP
 	}
+	if v.Clerk != nil {
+		csp = clerkCSP(csp, v.Clerk.FrontendAPI)
+	}
+	w.Header().Set("Content-Security-Policy", csp)
 	name := "layout"
 	if isHTMX(r) {
 		name = "fragment"
@@ -437,6 +453,8 @@ func (s *Server) overviewWith(w http.ResponseWriter, r *http.Request, extra ...f
 func (s *Server) renderOverview(w http.ResponseWriter, r *http.Request, a account.Account, extra ...func(*dashboardView)) {
 	v := view(r, "overview")
 	v.Account = a
+	v.Clerk = s.clerk()
+	v.AccountURL = s.cfg.AccountURL
 	if region, ok := s.regions[a.RegionID]; ok {
 		v.Region = &region
 	}
@@ -683,14 +701,15 @@ func (s *Server) handleDashboardRestore(w http.ResponseWriter, r *http.Request) 
 }
 
 // handleDashboardSignOut is the dashboard's POST /api/auth/logout: it ends
-// the session and clears the cookie.
+// the session and clears the cookie, then sends the browser to sign out of
+// its FUTO account too, whose next sign-in can then choose another account.
 func (s *Server) handleDashboardSignOut(w http.ResponseWriter, r *http.Request) {
 	if err := auth.DeleteSession(r.Context(), s.database, principalFrom(r).Session.ID); err != nil {
 		dashboardServerError(w, r, "signing out", err)
 		return
 	}
 	s.clearSessionCookie(w)
-	http.Redirect(w, r, signInPath, http.StatusSeeOther)
+	http.Redirect(w, r, accountSignOutPath, http.StatusSeeOther)
 }
 
 // setSessionCookie gives the browser the session cookie for token, expiring

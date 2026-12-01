@@ -5,7 +5,6 @@ import (
 	"crypto/subtle"
 	"errors"
 	"fmt"
-	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -96,9 +95,11 @@ func allowedAppRedirect(redirect string, schemes []string) bool {
 // handleOIDCStart begins a sign-in. Without redirect_uri it is a dashboard
 // sign-in, which ends with the session cookie. An app passes redirect_uri,
 // its own PKCE code_challenge (S256), and optionally a state to get back; it
-// ends with a one-time code at redirect_uri. reauthenticate=true makes the
-// provider ask for credentials again (max_age=0), as deleting the account
-// needs a recent sign-in.
+// ends with a one-time code at redirect_uri. prompt=login makes the provider
+// show its sign-in rather than reuse its session in this browser, so another
+// account can be chosen. reauthenticate=true also asks for credentials again
+// (prompt=login and max_age=0), as deleting the account needs a recent
+// sign-in.
 func (s *Server) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	login := account.Login{
@@ -112,6 +113,16 @@ func (s *Server) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
 		login.Reauthenticate = true
 	default:
 		badRequest(w, r, "reauthenticate must be true or false")
+		return
+	}
+	// The prompt matters only to the provider, so the login does not keep it.
+	promptLogin := false
+	switch q.Get("prompt") {
+	case "":
+	case "login":
+		promptLogin = true
+	default:
+		badRequest(w, r, "prompt must be login")
 		return
 	}
 	if redirect := q.Get("redirect_uri"); redirect != "" {
@@ -150,6 +161,9 @@ func (s *Server) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
 		SameSite: http.SameSiteLaxMode,
 	})
 	options := []oauth2.AuthCodeOption{oidc.Nonce(login.Nonce), oauth2.S256ChallengeOption(login.CodeVerifier)}
+	if promptLogin || login.Reauthenticate {
+		options = append(options, oauth2.SetAuthURLParam("prompt", "login"))
+	}
 	if login.Reauthenticate {
 		options = append(options, oauth2.SetAuthURLParam("max_age", "0"))
 	}
@@ -216,8 +230,9 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	if authenticatedAt.IsZero() {
 		authenticatedAt = time.Now()
 	}
-	// max_age=0 obliges the provider to authenticate the user now; a stale
-	// auth_time means it did not, and the sign-in proves nothing recent.
+	// prompt=login with max_age=0 obliges the provider to authenticate the
+	// user now; a stale auth_time means it did not, and the sign-in proves
+	// nothing recent.
 	if login.Reauthenticate && (identity.AuthTime.IsZero() || time.Since(identity.AuthTime) > account.ReauthWindow) {
 		s.metrics.login(r.Context(), login.ForApp(), loginNotReauthenticated)
 		if login.ForApp() {
@@ -366,15 +381,8 @@ func (s *Server) identify(ctx context.Context, code string, login account.Login)
 // redirectApp sends the browser back to the app's redirect_uri with params
 // and the app's state.
 func redirectApp(w http.ResponseWriter, r *http.Request, login account.Login, params url.Values) {
-	// allowedAppRedirect parsed it when the login started.
-	target, _ := url.Parse(login.AppRedirectURI)
-	q := target.Query()
-	maps.Copy(q, params)
-	if login.AppState != "" {
-		q.Set("state", login.AppState)
-	}
-	target.RawQuery = q.Encode()
-	http.Redirect(w, r, target.String(), http.StatusFound)
+	// allowedAppRedirect checked it when the login started.
+	http.Redirect(w, r, appRedirectURL(login.AppRedirectURI, login.AppState, params), http.StatusFound)
 }
 
 // appTokenRequest is the body of POST /api/auth/oidc/token. DeviceName is
