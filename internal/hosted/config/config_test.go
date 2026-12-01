@@ -189,6 +189,51 @@ func TestLoadAllowedEmailDomains(t *testing.T) {
 	}
 }
 
+func TestLoadClerk(t *testing.T) {
+	cfg, err := config.Load(getenv(validEnv(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Clerk != (config.Clerk{}) || cfg.AccountURL != "" {
+		t.Fatalf("clerk defaults = %#v %q", cfg.Clerk, cfg.AccountURL)
+	}
+
+	for key, host := range map[string]string{
+		// clerk.futo.cloud, as Clerk prints it (unpadded) and padded.
+		"pk_live_Y2xlcmsuZnV0by5jbG91ZCQ":                            "clerk.futo.cloud",
+		"pk_live_Y2xlcmsuZnV0by5jbG91ZCQ=":                           "clerk.futo.cloud",
+		"pk_test_c2V0LW1hbGFtdXRlLTY2MzQuY2xlcmsuYWNjb3VudHMuZGV2JA": "set-malamute-6634.clerk.accounts.dev",
+	} {
+		env := validEnv(t)
+		env["CLERK_PUBLISHABLE_KEY"] = key
+		env["ACCOUNT_URL"] = "https://accounts.futo.cloud/user"
+		cfg, err := config.Load(getenv(env))
+		if err != nil {
+			t.Fatalf("%s: %v", key, err)
+		}
+		if cfg.Clerk.PublishableKey != key || cfg.Clerk.FrontendAPI != host || cfg.AccountURL != "https://accounts.futo.cloud/user" {
+			t.Errorf("%s: clerk = %#v %q, want host %s", key, cfg.Clerk, cfg.AccountURL, host)
+		}
+	}
+
+	for name, change := range map[string]map[string]string{
+		"secret key":       {"CLERK_PUBLISHABLE_KEY": "sk_live_Y2xlcmsuZnV0by5jbG91ZCQ"},
+		"stripe key":       {"CLERK_PUBLISHABLE_KEY": "pk_live_abc"},
+		"bare prefix":      {"CLERK_PUBLISHABLE_KEY": "pk_live_"},
+		"no terminator":    {"CLERK_PUBLISHABLE_KEY": "pk_live_Y2xlcmsuZnV0by5jbG91ZA"},
+		"not a host":       {"CLERK_PUBLISHABLE_KEY": "pk_live_" + "PHNjcmlwdD4k"},               // "<script>$"
+		"host with a path": {"CLERK_PUBLISHABLE_KEY": "pk_live_" + "Y2xlcmsuZnV0by5jbG91ZC94JA"}, // "clerk.futo.cloud/x$"
+		"relative account": {"ACCOUNT_URL": "/user"},
+		"non-http account": {"ACCOUNT_URL": "javascript:alert(1)"},
+	} {
+		env := validEnv(t)
+		maps.Copy(env, change)
+		if _, err := config.Load(getenv(env)); err == nil {
+			t.Errorf("%s: Load succeeded, want an error", name)
+		}
+	}
+}
+
 func TestLoadBaseNeedsOnlyTheDatabase(t *testing.T) {
 	base, err := config.LoadBase(getenv(map[string]string{
 		"POSTGRES_HOST": "localhost", "POSTGRES_PORT": "15432", "POSTGRES_DATABASE": "notes",

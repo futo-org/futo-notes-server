@@ -69,10 +69,19 @@ migration:
 # <publicUrl>/api/auth/oidc/callback and must be registered with the identity
 # provider exactly.
 publicUrl: http://localhost:3005
-# Zitadel in prod. Dev points at the mock issuer, whose issuer URL must be the
-# same name the API and browsers resolve.
+# Clerk in prod: the instance's issuer, https://clerk.futo.cloud. Dev points at
+# the mock issuer, whose issuer URL must be the same name the API and browsers
+# resolve.
 oidcIssuer: http://mock-oidc:8092
 oidcClientId: notes-dev
+# The publishable key of the Clerk instance oidcIssuer names (pk_live_... in
+# prod, for clerk.futo.cloud). Public: pages that manage or sign out of the
+# FUTO account load clerk-js from the Frontend API host it encodes. Empty (dev,
+# mock issuer): no Clerk in the browser; /account redirects to accountUrl.
+clerkPublishableKey: ""
+# Clerk's Account Portal user page, https://accounts.futo.cloud/user in prod:
+# where Manage FUTO account goes without clerkPublishableKey. Empty: nowhere.
+accountUrl: ""
 # Custom URL schemes apps may sign in through (redirect_uri), besides loopback
 # http: the release apps' tech.futo.notes. Staging adds the dev builds'
 # tech.futo.notes.dev (docs/Hosted deployment.md); prod must not.

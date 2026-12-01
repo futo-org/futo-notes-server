@@ -59,7 +59,14 @@ type Config struct {
 	// AllowedEmailDomains are the lowercase email domains a new account may
 	// sign up with (ALLOWED_EMAIL_DOMAINS); empty lets anyone sign up.
 	AllowedEmailDomains []string
-	Regions             []Region
+	// Clerk is the Clerk instance behind OIDC_ISSUER, for the pages that
+	// manage or sign out of the FUTO account in the browser; zero without
+	// CLERK_PUBLISHABLE_KEY.
+	Clerk Clerk
+	// AccountURL is the FUTO account page (ACCOUNT_URL), linked when there
+	// is no Clerk publishable key; "" for none.
+	AccountURL string
+	Regions    []Region
 	// SigningKey signs the access tokens storage services accept.
 	SigningKey hostedauth.SigningKey
 	// RefreshRotationKey derives each storage refresh token's successor
@@ -95,6 +102,15 @@ type OIDC struct {
 	ClientSecret string
 }
 
+// Clerk is a Clerk instance as browsers reach it: clerk-js loads from its
+// Frontend API host with its publishable key. Both are public.
+type Clerk struct {
+	PublishableKey string
+	// FrontendAPI is the host the publishable key encodes, such as
+	// clerk.futo.cloud.
+	FrontendAPI string
+}
+
 // Region is a storage region from the regions file.
 type Region struct {
 	ID          string
@@ -109,7 +125,10 @@ type Region struct {
 // Getenv is os.Getenv, or a stand-in for tests.
 type Getenv func(string) string
 
-var schemePattern = regexp.MustCompile(`^[a-z][a-z0-9+.-]*$`)
+var (
+	schemePattern = regexp.MustCompile(`^[a-z][a-z0-9+.-]*$`)
+	hostPattern   = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
+)
 
 // LoadBase reads the configuration the migrate command needs.
 func LoadBase(getenv Getenv) (Base, error) {
@@ -148,6 +167,12 @@ func Load(getenv Getenv) (Config, error) {
 	}
 	if cfg.AllowedEmailDomains, err = emailDomains(getenv("ALLOWED_EMAIL_DOMAINS")); err != nil {
 		return Config{}, err
+	}
+	if cfg.Clerk, err = clerkKey(getenv("CLERK_PUBLISHABLE_KEY")); err != nil {
+		return Config{}, err
+	}
+	if cfg.AccountURL = getenv("ACCOUNT_URL"); cfg.AccountURL != "" && !hostedenv.IsHTTPURL(cfg.AccountURL) {
+		return Config{}, fmt.Errorf("ACCOUNT_URL must be an http(s) URL, got %q", cfg.AccountURL)
 	}
 	path := getenv("REGIONS_FILE")
 	if path == "" {
@@ -353,6 +378,25 @@ func rotationKey(value string) ([]byte, error) {
 			account.RotationKeySize, account.RotationKeySize)
 	}
 	return key, nil
+}
+
+// clerkKey parses CLERK_PUBLISHABLE_KEY: pk_live_ or pk_test_, then the
+// base64 of the instance's Frontend API host followed by "$", which is where
+// clerk-js loads from.
+func clerkKey(value string) (Clerk, error) {
+	if value == "" {
+		return Clerk{}, nil
+	}
+	encoded, ok := strings.CutPrefix(value, "pk_live_")
+	if !ok {
+		encoded, ok = strings.CutPrefix(value, "pk_test_")
+	}
+	decoded, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(encoded, "="))
+	host, terminated := strings.CutSuffix(string(decoded), "$")
+	if !ok || err != nil || !terminated || !hostPattern.MatchString(host) {
+		return Clerk{}, errors.New("CLERK_PUBLISHABLE_KEY must be a Clerk publishable key: pk_live_ or pk_test_ and the base64 of the Frontend API host followed by $")
+	}
+	return Clerk{PublishableKey: value, FrontendAPI: host}, nil
 }
 
 // redirectSchemes parses APP_REDIRECT_SCHEMES. http and https are refused:

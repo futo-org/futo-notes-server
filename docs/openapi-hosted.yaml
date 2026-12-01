@@ -97,11 +97,48 @@ info:
     pages and test tooling, not API: clients must not
     depend on them, so they are listed in `x-internal-routes` rather than
     described as operations.
+
+    ## FUTO account pages
+
+    Two pages, also in `x-internal-routes`, are for apps to open in a
+    browser (on iOS, an `ASWebAuthenticationSession`). They need no Notes
+    session. The FUTO account is the identity provider's (Clerk) account;
+    these pages act on the provider's session in that browser, with
+    clerk-js, when `CLERK_PUBLISHABLE_KEY` is set. Both take optional
+    `redirect_uri` and `state`, checked exactly as `GET
+    /api/auth/oidc/start` checks an app's `redirect_uri` (a configured
+    custom scheme, or loopback `http` on an IP literal with a port; no
+    fragment or user info); a `redirect_uri` that fails answers a `400`
+    HTML page. The browser goes back to `redirect_uri` with `state` added
+    to its query, which ends an `ASWebAuthenticationSession`.
+
+    - `GET /account?sub=<Account.sub>[&redirect_uri=&state=]` opens the
+      FUTO account settings (Clerk's UserProfile, as a modal). With no
+      Clerk session in the browser it shows the provider's sign-in first,
+      which comes back to the page. With `sub`, a Clerk session of
+      another account is not shown: the page says "This browser is signed
+      in to a different FUTO account" and offers to sign out of it, then
+      starts again. **Done** goes to `redirect_uri`; without one the page
+      says the tab can be closed. Without a publishable key it redirects
+      (`302`) to `ACCOUNT_URL` (the provider's account portal), or answers
+      `404` when that is unset too.
+    - `GET /account/sign-out[?redirect_uri=&state=]` signs the browser out
+      of the FUTO account (`clerk.signOut()`), then goes to `redirect_uri`,
+      or shows "Signed out of your FUTO account in this browser" with a
+      sign-in link that sends `prompt=login`. It goes on when Clerk's sign
+      out fails. Signing out of FUTO Notes (`POST /api/auth/logout`) ends
+      only the Notes session, so an app that signs out opens this page
+      after it, and its next sign-in passes `prompt=login`. Without a
+      publishable key there is no Clerk step: it redirects (`302`) to
+      `redirect_uri`, or shows the page. The dashboard's sign out ends
+      there too.
   license:
     name: FUTO Source First License
     url: https://sourcefirst.com/
 
 x-internal-routes:
+  - GET /account
+  - GET /account/sign-out
   - GET /dashboard
   - GET /dashboard/delete
   - GET /dashboard/devices
@@ -272,13 +309,25 @@ paths:
           description: Opaque app value, returned on the redirect back to the app.
           schema:
             type: string
+        - name: prompt
+          in: query
+          required: false
+          description: |
+            `login` makes the provider show its sign-in (`prompt=login`)
+            instead of signing in with the session it already has in this
+            browser, so the user can choose another account. Send it on the
+            sign-in after signing out (`GET /account/sign-out`). The only
+            accepted value.
+          schema:
+            type: string
+            enum: [login]
         - name: reauthenticate
           in: query
           required: false
           description: |
             `true` makes the provider ask for credentials again
-            (`max_age=0`), which `DELETE /api/account` needs within the
-            last 10 minutes. The callback refuses a sign-in whose
+            (`prompt=login` and `max_age=0`), which `DELETE /api/account`
+            needs within the last 10 minutes. The callback refuses a sign-in whose
             `auth_time` is older than that. A dashboard reauthentication
             refreshes the browser's current session, if it has one for the
             same user, and returns to `/dashboard/delete`; an app gets a
@@ -301,8 +350,8 @@ paths:
           description: |
             `invalid_request`: `redirect_uri` is not allowed,
             `code_challenge_method` is not `S256`, `code_challenge` is not
-            an S256 challenge, or `reauthenticate` is neither `true` nor
-            `false`
+            an S256 challenge, `prompt` is not `login`, or `reauthenticate`
+            is neither `true` nor `false`
           headers:
             X-Request-Id:
               $ref: "#/components/headers/RequestId"
@@ -2600,11 +2649,18 @@ components:
 
     Account:
       type: object
-      required: [user, region, deletion, usage]
+      required: [user, sub, region, deletion, usage]
       additionalProperties: false
       properties:
         user:
           $ref: "openapi.yaml#/components/schemas/User"
+        sub:
+          type: string
+          description: |
+            The account's OIDC subject: with Clerk, the Clerk user id. An
+            app that opens the FUTO account in a browser (`GET /account`)
+            compares it with `clerk.user.id` to tell whether the browser's
+            Clerk session is this account's.
         region:
           description: "`null` until a region is chosen"
           type: object

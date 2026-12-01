@@ -43,7 +43,8 @@ var (
 // CodeVerifier belong to the API's own request to the provider. The App
 // fields are set when an app, not the dashboard, started the login: where to
 // send it back, the state to echo, and the PKCE challenge it must answer.
-// Reauthenticate asks the provider for a fresh sign-in (max_age=0).
+// Reauthenticate asks the provider for a fresh sign-in (prompt=login and
+// max_age=0).
 type Login struct {
 	State            string
 	Nonce            string

@@ -19,6 +19,11 @@
 <script src="{{.ScriptURL}}" defer></script>
 {{- end}}
 <script src="/dashboard/static/checkout.js" defer></script>
+{{- with .Clerk}}
+<script src="https://{{.FrontendAPI}}/npm/@clerk/ui@1/dist/ui.browser.js" crossorigin="anonymous" defer></script>
+<script src="https://{{.FrontendAPI}}/npm/@clerk/clerk-js@6/dist/clerk.browser.js" data-clerk-publishable-key="{{.PublishableKey}}" crossorigin="anonymous" defer></script>
+{{- end}}
+<script src="/dashboard/static/account.js" defer></script>
 </head>
 <body hx-target="#page"{{with .HXHeaders}} hx-headers="{{.}}"{{end}}>
 <a class="skip" href="#main">Skip to content</a>
@@ -141,6 +146,20 @@
 </form>
 <noscript><p class="alert">The checkout needs JavaScript.</p></noscript>
 </div>
+{{- end}}
+
+{{define "clerk-states" -}}
+<p class="muted" data-clerk-status role="status" hidden>Loading your FUTO account…</p>
+<div data-clerk-mismatch hidden>
+<p class="alert">This browser is signed in to a different FUTO account.</p>
+<p>Sign out of that FUTO account in this browser, then sign in with the one you use for FUTO Notes.</p>
+<p><button type="button" data-clerk-sign-out>Sign out of that FUTO account</button></p>
+</div>
+<div data-clerk-signed-out hidden>
+<p>Sign in to your FUTO account to manage it.</p>
+<p><button type="button" data-clerk-sign-in>Sign in to your FUTO account</button></p>
+</div>
+<p class="alert" data-clerk-error role="alert" hidden>Your FUTO account could not be loaded. Reload the page to try again.</p>
 {{- end}}
 
 {{define "csrf-field"}}<input type="hidden" name="csrf_token" value="{{.CSRF}}">{{end}}

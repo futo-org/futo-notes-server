@@ -1,0 +1,19 @@
+{{define "title"}}Your FUTO account{{end}}
+
+{{define "main" -}}
+{{with .FUTOAccount -}}
+<section class="sign-in" data-clerk-root data-clerk-account data-sub="{{.Sub}}">
+<img src="/dashboard/static/icon-128.png" alt="" width="72" height="72">
+<h1>Your FUTO account</h1>
+<p>Your FUTO account is how you sign in to FUTO Notes. Change its email, password and other settings here.</p>
+{{template "clerk-states" $}}
+<p data-clerk-ready hidden><button type="button" data-clerk-profile data-sub="{{.Sub}}">Manage FUTO account</button></p>
+<noscript><p class="alert">Managing your FUTO account needs JavaScript.</p></noscript>
+{{with .ReturnURL -}}
+<p><a class="button secondary" href="{{.}}">Done</a></p>
+{{- else -}}
+<p class="hint">When you're done, you can close this tab.</p>
+{{- end}}
+</section>
+{{- end}}
+{{- end}}

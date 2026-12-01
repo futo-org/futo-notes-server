@@ -28,8 +28,8 @@ func (c *client) reauthStart() response {
 		"reauthenticate":        {"true"},
 	}.Encode(), nil)
 	location, err := url.Parse(start.header.Get("Location"))
-	if err != nil || location.Query().Get("max_age") != "0" {
-		c.h.t.Fatalf("reauthenticating start redirects to %s, want max_age=0", start.header.Get("Location"))
+	if err != nil || location.Query().Get("max_age") != "0" || location.Query().Get("prompt") != "login" {
+		c.h.t.Fatalf("reauthenticating start redirects to %s, want prompt=login and max_age=0", start.header.Get("Location"))
 	}
 	return start
 }
@@ -114,8 +114,8 @@ func TestDashboardDeleteNeedsARecentSignIn(t *testing.T) {
 	// Signing in again refreshes this browser's session and comes back to
 	// the confirmation.
 	start := browser.do(http.MethodGet, "/api/auth/oidc/start?reauthenticate=true", nil)
-	if !strings.Contains(start.header.Get("Location"), "max_age=0") {
-		t.Fatalf("dashboard reauthentication redirects to %s, want max_age=0", start.header.Get("Location"))
+	if location := start.header.Get("Location"); !strings.Contains(location, "max_age=0") || !strings.Contains(location, "prompt=login") {
+		t.Fatalf("dashboard reauthentication redirects to %s, want prompt=login and max_age=0", location)
 	}
 	res = browser.do(http.MethodGet, browser.authorize(start, sub), nil)
 	if res.status != http.StatusSeeOther || res.header.Get("Location") != "/dashboard/delete" {

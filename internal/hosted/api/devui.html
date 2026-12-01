@@ -32,8 +32,10 @@
       (overview, region choice, devices, account deletion); the buttons below then act through the same cookie.
       App sign-in uses the loopback redirect flow and keeps the bearer token and storage refresh token in this tab:
       open this page at <code>http://127.0.0.1:&lt;port&gt;/dev</code> for it, since only loopback IPs are allowed redirect targets.
-      Deleting the account needs a sign-in within 10 minutes; "sign in again" sends <code>max_age=0</code> to the provider
-      (the dashboard one refreshes this browser's session and returns to <a href="/dashboard/delete">delete</a>).</p>
+      Deleting the account needs a sign-in within 10 minutes; "sign in again" sends <code>prompt=login</code> and
+      <code>max_age=0</code> to the provider (the dashboard one refreshes this browser's session and returns to
+      <a href="/dashboard/delete">delete</a>). The <code>prompt=login</code> sign-ins make the provider show its sign-in
+      instead of reusing its session, as after signing out; mock-oidc has no session, so it always does.</p>
     <p>Sign-up: <span id="signup">checking…</span></p>
     <div class="row">
       <a href="/api/auth/oidc/start">Dashboard sign-in</a>
@@ -42,8 +44,28 @@
       <button id="app-login">App sign-in</button>
       <button id="app-reauth">App sign-in again (reauthenticate)</button>
       <a href="/api/auth/oidc/start?reauthenticate=true">Dashboard sign-in again</a>
+      <a href="/api/auth/oidc/start?prompt=login">Dashboard sign-in (prompt=login)</a>
+      <button id="app-prompt">App sign-in (prompt=login)</button>
       <button id="logout">Log out</button>
       <button id="forget">Forget tab tokens</button>
+    </div>
+  </section>
+  <section class="card">
+    <h2>FUTO account (Clerk)</h2>
+    <p class="muted">With <code>CLERK_PUBLISHABLE_KEY</code> (the Clerk instance behind <code>OIDC_ISSUER</code>), these pages
+      load clerk-js from the key's Frontend API: <a href="/account">/account</a> opens the FUTO account's settings (Clerk's
+      UserProfile modal), signing in to Clerk first if this browser has no Clerk session, and with <code>sub</code> refuses another
+      account's session, offering to sign out of it; <a href="/account/sign-out">/account/sign-out</a> ends the browser's Clerk
+      session. Given <code>redirect_uri</code> (loopback, so open this page at <code>http://127.0.0.1:&lt;port&gt;/dev</code>) and
+      <code>state</code>, Done and the sign-out come back here with the state. Without a key, /account redirects to
+      <code>ACCOUNT_URL</code> (404 without one) and /account/sign-out comes straight back. The dashboard's
+      <a href="/dashboard">overview</a> has Manage FUTO account, and its Sign out ends at /account/sign-out. A real Clerk session
+      for the mock issuer's subjects cannot exist, so "this account" shows the mismatch with a real key.</p>
+    <div class="row">
+      <button id="account-mine">/account for this account</button>
+      <button id="account-other">/account for another sub</button>
+      <button id="account-app">/account as an app</button>
+      <button id="sign-out-app">App sign-out (logout, then /account/sign-out)</button>
     </div>
   </section>
   <section class="card">
@@ -236,7 +258,7 @@ async function call(method, path, body) {
   return { status: res.status, body: parsed };
 }
 const b64url = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-async function appLogin(reauthenticate) {
+async function appLogin(reauthenticate, prompt) {
   const verifier = b64url(crypto.getRandomValues(new Uint8Array(48)));
   const challenge = b64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
   const state = b64url(crypto.getRandomValues(new Uint8Array(16)));
@@ -246,11 +268,24 @@ async function appLogin(reauthenticate) {
   const redirect = location.origin + "/dev";
   const params = new URLSearchParams({ redirect_uri: redirect, code_challenge: challenge, code_challenge_method: "S256", state });
   if (reauthenticate === true) params.set("reauthenticate", "true");
+  if (prompt) params.set("prompt", prompt);
   // The callback is served at PUBLIC_URL, so start there for its state cookie.
   location.href = "/api/auth/oidc/start?" + params;
 }
+// appReturn is redirect_uri and a fresh state for a FUTO account page, which
+// comes back here with only the state.
+function appReturn() {
+  const state = b64url(crypto.getRandomValues(new Uint8Array(16)));
+  store.setItem("account-state", state);
+  return new URLSearchParams({ redirect_uri: location.origin + "/dev", state });
+}
 async function finishAppLogin() {
   const q = new URLSearchParams(location.search);
+  if (q.has("state") && !q.has("code") && !q.has("error")) {
+    history.replaceState(null, "", "/dev");
+    const ok = q.get("state") === store.getItem("account-state");
+    return show(ok ? 200 : 400, ok ? "back from a FUTO account page, state matches" : "back from a FUTO account page: state mismatch");
+  }
   if (!q.has("code") && !q.has("error")) return;
   history.replaceState(null, "", "/dev");
   if (q.get("state") !== store.getItem("state")) return show(400, "state mismatch");
@@ -318,6 +353,23 @@ $("reconcile").onclick = () => {
 };
 $("app-login").onclick = () => appLogin(false);
 $("app-reauth").onclick = () => appLogin(true);
+$("app-prompt").onclick = () => appLogin(false, "login");
+$("account-mine").onclick = async () => {
+  const res = await call("GET", "/api/account");
+  if (res.status === 200) location.href = "/account?" + new URLSearchParams({ sub: res.body.sub });
+};
+$("account-other").onclick = () => { location.href = "/account?sub=user_someone_else"; };
+$("account-app").onclick = async () => {
+  const res = await call("GET", "/api/account");
+  const q = appReturn();
+  if (res.status === 200) q.set("sub", res.body.sub);
+  location.href = "/account?" + q;
+};
+$("sign-out-app").onclick = async () => {
+  await call("POST", "/api/auth/logout");
+  store.removeItem("token"); store.removeItem("refresh"); store.removeItem("refresh-prev");
+  location.href = "/account/sign-out?" + appReturn();
+};
 $("logout").onclick = async () => { await call("POST", "/api/auth/logout"); store.clear(); refreshWho(); };
 $("forget").onclick = () => { store.clear(); refreshWho(); };
 $("choose-region").onclick = () => call("PUT", "/api/account/region", { region_id: $("region").value });
