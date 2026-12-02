@@ -228,8 +228,8 @@ publish:candidate-image:
     - printf '%s' "$CI_REGISTRY_PASSWORD" | docker login --username "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
     - docker run --privileged --rm tonistiigi/binfmt:qemu-v10.2.3 --install arm64
     # On runners with TLS dind, buildx only takes the daemon from a context.
-    - docker context create futo-notes-candidate
-    - docker buildx create --use --name futo-notes-candidate --driver docker-container futo-notes-candidate
+    - docker context create ci
+    - docker buildx create --use --name futo-notes-candidate --driver docker-container ci
   script:
     - CANDIDATE_TAG="candidate-$CI_COMMIT_SHORT_SHA"
     - SCAN_VERSION="$CANDIDATE_TAG"
@@ -269,8 +269,8 @@ publish:image:
     - printf '%s' "$CI_REGISTRY_PASSWORD" | docker login --username "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
     - docker run --privileged --rm tonistiigi/binfmt:qemu-v10.2.3 --install arm64
     # On runners with TLS dind, buildx only takes the daemon from a context.
-    - docker context create futo-notes
-    - docker buildx create --use --name futo-notes --driver docker-container futo-notes
+    - docker context create ci
+    - docker buildx create --use --name futo-notes --driver docker-container ci
   script:
     - !reference [.image-version, script]
     - SCAN_VERSION="$VERSION"
@@ -301,8 +301,8 @@ publish:storage-image:
     - printf '%s' "$OCI_REGISTRY_PASSWORD" | docker login --username "$OCI_REGISTRY_USER" --password-stdin oci.futo.org
     - docker run --privileged --rm tonistiigi/binfmt:qemu-v10.2.3 --install arm64
     # On runners with TLS dind, buildx only takes the daemon from a context.
-    - docker context create futo-notes-storage
-    - docker buildx create --use --name futo-notes-storage --driver docker-container futo-notes-storage
+    - docker context create ci
+    - docker buildx create --use --name futo-notes-storage --driver docker-container ci
   script:
     - !reference [.image-version, script]
     - docker buildx build -f cmd/storage/Dockerfile --platform linux/amd64,linux/arm64 --provenance=false --build-arg VERSION="$VERSION" --tag "$HOSTED_IMAGE:$CI_COMMIT_SHORT_SHA" --tag "$HOSTED_IMAGE:latest" --push .
@@ -328,8 +328,8 @@ publish:api-image:
     - printf '%s' "$OCI_REGISTRY_PASSWORD" | docker login --username "$OCI_REGISTRY_USER" --password-stdin oci.futo.org
     - docker run --privileged --rm tonistiigi/binfmt:qemu-v10.2.3 --install arm64
     # On runners with TLS dind, buildx only takes the daemon from a context.
-    - docker context create futo-notes-api
-    - docker buildx create --use --name futo-notes-api --driver docker-container futo-notes-api
+    - docker context create ci
+    - docker buildx create --use --name futo-notes-api --driver docker-container ci
   script:
     - !reference [.image-version, script]
     - docker buildx build -f cmd/api/Dockerfile --platform linux/amd64,linux/arm64 --provenance=false --build-arg VERSION="$VERSION" --tag "$HOSTED_IMAGE:$CI_COMMIT_SHORT_SHA" --tag "$HOSTED_IMAGE:latest" --push .
