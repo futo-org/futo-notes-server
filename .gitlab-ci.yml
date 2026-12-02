@@ -239,6 +239,16 @@ publish:candidate-image:
       when: never
     - if: $CI_COMMIT_BRANCH == "go-rewrite"
 
+# Images are built once, on the default branch, and pushed as the short SHA
+# and `latest`. The release MR's commit (its title, or the merge commit's body)
+# names the version, which its build bakes in; the tag pipeline then only
+# retags that image (publish:release-images).
+.image-version:
+  script:
+    - |
+      VERSION=$(printf '%s\n' "$CI_COMMIT_MESSAGE" | sed -n "s/^chore($CI_DEFAULT_BRANCH): release \(v[0-9][^ ]*\)$/\1/p" | head -n 1)
+      VERSION=${VERSION:-$CI_COMMIT_SHORT_SHA}
+
 publish:image:
   stage: publish
   image: docker:29@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679
@@ -258,16 +268,14 @@ publish:image:
     - docker run --privileged --rm tonistiigi/binfmt:qemu-v10.2.3 --install arm64
     - docker buildx create --use --name futo-notes --driver docker-container
   script:
-    - VERSION_TAG=${CI_COMMIT_TAG:-$CI_COMMIT_SHORT_SHA}
-    - TRACK_TAG=$(if [ -n "$CI_COMMIT_TAG" ]; then echo stable; else echo latest; fi)
-    - SCAN_VERSION="$VERSION_TAG"
+    - !reference [.image-version, script]
+    - SCAN_VERSION="$VERSION"
     - !reference [.scan-published-platforms, script]
-    - docker buildx build --platform linux/amd64,linux/arm64 --provenance=false --build-arg VERSION="$VERSION_TAG" --tag "$DOCKERHUB_IMAGE:$VERSION_TAG" --tag "$DOCKERHUB_IMAGE:$TRACK_TAG" --tag "$GITLAB_IMAGE:$VERSION_TAG" --tag "$GITLAB_IMAGE:$TRACK_TAG" --push .
-    - docker buildx imagetools inspect "$DOCKERHUB_IMAGE:$VERSION_TAG"
+    - docker buildx build --platform linux/amd64,linux/arm64 --provenance=false --build-arg VERSION="$VERSION" --tag "$DOCKERHUB_IMAGE:$CI_COMMIT_SHORT_SHA" --tag "$DOCKERHUB_IMAGE:latest" --tag "$GITLAB_IMAGE:$CI_COMMIT_SHORT_SHA" --tag "$GITLAB_IMAGE:latest" --push .
+    - docker buildx imagetools inspect "$DOCKERHUB_IMAGE:$CI_COMMIT_SHORT_SHA"
   rules:
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $FUTO_SOAK_CHECK == "true"'
       when: never
-    - if: $CI_COMMIT_TAG
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
 
 # Hosted images and charts go to oci.futo.org, logged in with the masked
@@ -290,14 +298,12 @@ publish:storage-image:
     - docker run --privileged --rm tonistiigi/binfmt:qemu-v10.2.3 --install arm64
     - docker buildx create --use --name futo-notes-storage --driver docker-container
   script:
-    - VERSION_TAG=${CI_COMMIT_TAG:-$CI_COMMIT_SHORT_SHA}
-    - TRACK_TAG=$(if [ -n "$CI_COMMIT_TAG" ]; then echo stable; else echo latest; fi)
-    - docker buildx build -f cmd/storage/Dockerfile --platform linux/amd64,linux/arm64 --provenance=false --build-arg VERSION="$VERSION_TAG" --tag "$HOSTED_IMAGE:$VERSION_TAG" --tag "$HOSTED_IMAGE:$TRACK_TAG" --push .
-    - docker buildx imagetools inspect "$HOSTED_IMAGE:$VERSION_TAG"
+    - !reference [.image-version, script]
+    - docker buildx build -f cmd/storage/Dockerfile --platform linux/amd64,linux/arm64 --provenance=false --build-arg VERSION="$VERSION" --tag "$HOSTED_IMAGE:$CI_COMMIT_SHORT_SHA" --tag "$HOSTED_IMAGE:latest" --push .
+    - docker buildx imagetools inspect "$HOSTED_IMAGE:$CI_COMMIT_SHORT_SHA"
   rules:
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $FUTO_SOAK_CHECK == "true"'
       when: never
-    - if: $CI_COMMIT_TAG
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
 
 publish:api-image:
@@ -317,14 +323,12 @@ publish:api-image:
     - docker run --privileged --rm tonistiigi/binfmt:qemu-v10.2.3 --install arm64
     - docker buildx create --use --name futo-notes-api --driver docker-container
   script:
-    - VERSION_TAG=${CI_COMMIT_TAG:-$CI_COMMIT_SHORT_SHA}
-    - TRACK_TAG=$(if [ -n "$CI_COMMIT_TAG" ]; then echo stable; else echo latest; fi)
-    - docker buildx build -f cmd/api/Dockerfile --platform linux/amd64,linux/arm64 --provenance=false --build-arg VERSION="$VERSION_TAG" --tag "$HOSTED_IMAGE:$VERSION_TAG" --tag "$HOSTED_IMAGE:$TRACK_TAG" --push .
-    - docker buildx imagetools inspect "$HOSTED_IMAGE:$VERSION_TAG"
+    - !reference [.image-version, script]
+    - docker buildx build -f cmd/api/Dockerfile --platform linux/amd64,linux/arm64 --provenance=false --build-arg VERSION="$VERSION" --tag "$HOSTED_IMAGE:$CI_COMMIT_SHORT_SHA" --tag "$HOSTED_IMAGE:latest" --push .
+    - docker buildx imagetools inspect "$HOSTED_IMAGE:$CI_COMMIT_SHORT_SHA"
   rules:
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $FUTO_SOAK_CHECK == "true"'
       when: never
-    - if: $CI_COMMIT_TAG
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
 
 # Chart versions are 0.0.<pipeline iid>; appVersion is the short SHA, the tag
@@ -347,6 +351,56 @@ publish:charts:
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $FUTO_SOAK_CHECK == "true"'
       when: never
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+# Keeps one release MR open with the next version, worked out from the
+# conventional commits since the last v* tag, and its CHANGELOG.md. Merging it
+# creates the tag and GitLab release, and the tag pipeline publishes them.
+# RELEASER_PLEASER_TOKEN is a Maintainer project access token (api,
+# write_repository): the job token can't push the release branch, and a tag
+# made with it would start no pipeline. It runs after the image jobs, so a
+# release's tag only exists once its commit's images do.
+release:
+  stage: publish
+  needs:
+    - publish:image
+    - publish:storage-image
+    - publish:api-image
+  resource_group: releaser-pleaser
+  image:
+    name: ghcr.io/apricote/releaser-pleaser:v0.9.0@sha256:94901c96bde4bc25e51eabe70d70dfe6fecb33b7b10d2da0b56dded08c4fa916
+    entrypoint: [""]
+  variables:
+    GITLAB_TOKEN: $RELEASER_PLEASER_TOKEN
+  script:
+    - rp run --forge=gitlab --branch="$CI_DEFAULT_BRANCH"
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+
+# Tags the images the default branch built from this commit as the release
+# version and `stable`, without rebuilding them.
+publish:release-images:
+  stage: publish
+  image: docker:29@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679
+  services:
+    - docker:29-dind@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679
+  variables:
+    DOCKER_TLS_CERTDIR: /certs
+  needs: []
+  before_script:
+    - printf '%s' "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin docker.io
+    - printf '%s' "$CI_REGISTRY_PASSWORD" | docker login --username "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+    - printf '%s' "$OCI_REGISTRY_PASSWORD" | docker login --username "$OCI_REGISTRY_USER" --password-stdin oci.futo.org
+  script:
+    - |
+      for image in docker.io/futotech/notes-server "$CI_REGISTRY_IMAGE/server" oci.futo.org/futo-notes/notes-storage oci.futo.org/futo-notes/notes-api; do
+        if ! docker buildx imagetools inspect "$image:$CI_COMMIT_SHORT_SHA" >/dev/null; then
+          echo "$image:$CI_COMMIT_SHORT_SHA is missing: run the $CI_DEFAULT_BRANCH pipeline for $CI_COMMIT_SHA, then retry this job"
+          exit 1
+        fi
+        docker buildx imagetools create --tag "$image:$CI_COMMIT_TAG" --tag "$image:stable" "$image:$CI_COMMIT_SHORT_SHA" || exit 1
+      done
+  rules:
+    - if: $CI_COMMIT_TAG
 
 publish:binaries:
   stage: publish

@@ -418,6 +418,18 @@ The released image is `futotech/notes-server:stable` for both `linux/amd64` and
 publishes `futotech/notes-server:go-candidate` (moving) alongside
 `futotech/notes-server:candidate-<short-sha>` (immutable).
 
+## Releases
+
+The `release` CI job keeps a release MR open against `main`. It proposes the
+next version from the conventional commits since the last `v*` tag and adds
+their `CHANGELOG.md` entry, and every push to `main` updates it. Merging the MR
+creates the tag and the GitLab release.
+
+Images are built once, on `main`, and pushed as the short SHA and `latest`.
+The release commit's build carries its version, and the tag pipeline retags
+that image as `vX.Y.Z` and `stable` instead of rebuilding it. It also
+publishes the binaries.
+
 ## Release binaries
 
 Release tags produce Linux amd64/arm64/armv6, macOS amd64/arm64, and Windows
