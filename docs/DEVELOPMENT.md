@@ -427,8 +427,9 @@ creates the tag and the GitLab release.
 
 Images are built once, on `main`, and pushed as the short SHA and `latest`.
 The release commit's build carries its version, and the tag pipeline retags
-that image as `vX.Y.Z` and `stable` instead of rebuilding it. It also
-publishes the binaries.
+that image as `vX.Y.Z` and `stable` instead of rebuilding it. It then
+publishes the charts as `X.Y.Z`, pointing at those images, and the binaries.
+Tag pipelines skip the test stage, which already ran on `main` for that commit.
 
 ## Release binaries
 

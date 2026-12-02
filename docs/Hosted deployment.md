@@ -8,8 +8,9 @@ NetworkPolicy and ExternalSecrets live in the infra repo, not here.
 ## What to deploy
 
 Charts are published to `oci://oci.futo.org/futo-notes/charts` as
-`0.0.<pipeline>` on every main merge, with `appVersion` set to the image tag
-they ship with. Images are `oci.futo.org/futo-notes/notes-api` and
+`0.0.<pipeline>` on every main merge, and as `X.Y.Z` for each `vX.Y.Z` release,
+with `appVersion` set to the image tag they ship with (the short SHA, or
+`vX.Y.Z`). Images are `oci.futo.org/futo-notes/notes-api` and
 `oci.futo.org/futo-notes/notes-storage`. CI pushes both with the masked GitLab
 variables `OCI_REGISTRY_USER` and `OCI_REGISTRY_PASSWORD`.
 

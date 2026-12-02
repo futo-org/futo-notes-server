@@ -17,8 +17,18 @@ variables:
       when: never
     - when: on_success
 
+# Tag pipelines skip the test stage: a release tag is always a default-branch
+# commit whose pipeline already ran it.
+.tests:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $FUTO_SOAK_CHECK == "true"'
+      when: never
+    - if: $CI_COMMIT_TAG
+      when: never
+    - when: on_success
+
 test:go:
-  extends: .skip-soak-schedule
+  extends: .tests
   stage: test
   image: golang:1.27-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34
   services:
@@ -71,7 +81,7 @@ test:go:
     - go run ./cmd/compare -mode dev -postgres "postgres://futo_notes:$POSTGRES_PASSWORD@postgres:5432/futo_notes"
 
 lint:go:
-  extends: .skip-soak-schedule
+  extends: .tests
   stage: test
   image: golangci/golangci-lint:v2.15.0@sha256:fbfcfd12a6f8d7f1b97b3362ca80fc2a244d46863148c73cb88e7793af96c481
   script:
@@ -87,7 +97,7 @@ lint:go:
 
 k8s:validate:
   extends:
-    - .skip-soak-schedule
+    - .tests
     - .mise
   stage: test
   script:
@@ -95,7 +105,7 @@ k8s:validate:
     - mise run k8s:validate
 
 test:image:
-  extends: .skip-soak-schedule
+  extends: .tests
   stage: test
   image: docker:29@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679
   services:
@@ -113,7 +123,7 @@ test:image:
     - docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 futo-notes-server:ci
 
 test:storage-image:
-  extends: .skip-soak-schedule
+  extends: .tests
   stage: test
   image: docker:29@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679
   services:
@@ -125,7 +135,7 @@ test:storage-image:
     - docker image inspect futo-notes-storage:ci --format '{{.Architecture}} {{.Size}}'
 
 test:api-image:
-  extends: .skip-soak-schedule
+  extends: .tests
   stage: test
   image: docker:29@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679
   services:
@@ -139,6 +149,7 @@ test:api-image:
 build:binaries:
   extends: .skip-soak-schedule
   stage: build
+  needs: []
   image: golang:1.27-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34
   script:
     - VERSION=${CI_COMMIT_TAG:-$CI_COMMIT_SHORT_SHA}
@@ -339,25 +350,37 @@ publish:api-image:
       when: never
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
 
-# Chart versions are 0.0.<pipeline iid>; appVersion is the short SHA, the tag
-# the image publish jobs push on the default branch. Charts go out only once
-# every image they point at exists, so each app chart's image job is in
-# `needs`.
+# On the default branch, chart versions are 0.0.<pipeline iid> and appVersion
+# is the short SHA, the tag the image publish jobs push. On a release tag, both
+# follow the release: version X.Y.Z, appVersion vX.Y.Z. Charts go out only once
+# every image they point at exists, so the image jobs of either pipeline are
+# in `needs`.
 publish:charts:
   extends: .mise
   stage: publish
   needs:
-    - k8s:validate
-    - publish:storage-image
-    - publish:api-image
+    - job: k8s:validate
+      optional: true
+    - job: publish:storage-image
+      optional: true
+    - job: publish:api-image
+      optional: true
+    - job: publish:release-images
+      optional: true
   script:
     - mise install helm
-    - mise run charts:package "0.0.$CI_PIPELINE_IID" "$CI_COMMIT_SHORT_SHA" dist/charts
+    - |
+      if [ -n "$CI_COMMIT_TAG" ]; then
+        mise run charts:package "${CI_COMMIT_TAG#v}" "$CI_COMMIT_TAG" dist/charts
+      else
+        mise run charts:package "0.0.$CI_PIPELINE_IID" "$CI_COMMIT_SHORT_SHA" dist/charts
+      fi
     - printf '%s' "$OCI_REGISTRY_PASSWORD" | mise exec -- helm registry login oci.futo.org --username "$OCI_REGISTRY_USER" --password-stdin
     - for chart in dist/charts/*.tgz; do mise exec -- helm push "$chart" oci://oci.futo.org/futo-notes/charts; done
   rules:
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $FUTO_SOAK_CHECK == "true"'
       when: never
+    - if: $CI_COMMIT_TAG
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
 
 # Keeps one release MR open with the next version, worked out from the
@@ -423,12 +446,16 @@ publish:binaries:
     - job: build:binaries
       artifacts: true
     - job: test:hosted-stack
+  # The hosted binaries and the test-stack bundle are a package of their own,
+  # so the self-hosted one keeps exactly its files. Uploads run 6 at a time;
+  # curl fails the job if any one fails.
   script:
     - PACKAGE_URL="$CI_API_V4_URL/projects/$CI_PROJECT_ID/packages/generic/futo-notes-server/$CI_COMMIT_TAG"
-    - for file in dist/futo-notes-server_*; do curl --fail --header "JOB-TOKEN:$CI_JOB_TOKEN" --upload-file "$file" "$PACKAGE_URL/$(basename "$file")"; done
-    # The hosted binaries and the test-stack bundle are a package of their
-    # own, so the self-hosted one keeps exactly its files.
     - HOSTED_PACKAGE_URL="$CI_API_V4_URL/projects/$CI_PROJECT_ID/packages/generic/futo-notes-hosted/$CI_COMMIT_TAG"
-    - for file in dist/hosted/*; do curl --fail --header "JOB-TOKEN:$CI_JOB_TOKEN" --upload-file "$file" "$HOSTED_PACKAGE_URL/$(basename "$file")"; done
+    - |
+      set --
+      for file in dist/futo-notes-server_*; do set -- "$@" --upload-file "$file" "$PACKAGE_URL/$(basename "$file")"; done
+      for file in dist/hosted/*; do set -- "$@" --upload-file "$file" "$HOSTED_PACKAGE_URL/$(basename "$file")"; done
+      curl --fail --silent --show-error --parallel --parallel-max 6 --header "JOB-TOKEN:$CI_JOB_TOKEN" "$@"
   rules:
     - if: $CI_COMMIT_TAG
