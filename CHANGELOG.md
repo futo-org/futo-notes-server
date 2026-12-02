@@ -1,5 +1,13 @@
 # Changelog
 
+## [v0.8.1](https://gitlab.futo.org/futo-notes/futo-notes-server/-/releases/v0.8.1)
+
+[Compare to previous version](https://gitlab.futo.org/futo-notes/futo-notes-server/-/compare/v0.8.0...v0.8.1)
+
+### Bug Fixes
+
+- **ci**: version charts with releases and speed up tag pipelines ([8684258](https://gitlab.futo.org/futo-notes/futo-notes-server/-/commit/868425833a1828f31933ef61b94a018adb1176bf))
+
 ## [v0.8.0](https://gitlab.futo.org/futo-notes/futo-notes-server/-/releases/v0.8.0)
 
 [Compare to previous version](https://gitlab.futo.org/futo-notes/futo-notes-server/-/compare/v0.7.1...v0.8.0)
