@@ -1,7 +1,9 @@
 default:
   interruptible: true
+  # futo-2 (64 cores, 188 GB): Docker executor, privileged, so each job's
+  # docker:dind service runs its own daemon with TLS.
   tags:
-    - dind
+    - nutgood-big-runner
 
 stages:
   - test
