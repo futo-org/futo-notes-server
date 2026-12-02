@@ -365,14 +365,12 @@ publish:charts:
 # creates the tag and GitLab release, and the tag pipeline publishes them.
 # RELEASER_PLEASER_TOKEN is a Maintainer project access token (api,
 # write_repository): the job token can't push the release branch, and a tag
-# made with it would start no pipeline. It runs after the image jobs, so a
-# release's tag only exists once its commit's images do.
+# made with it would start no pipeline. It runs at once, so the MR follows
+# main even when a later job fails; publish:release-images waits for the
+# tagged commit's images.
 release:
   stage: publish
-  needs:
-    - publish:image
-    - publish:storage-image
-    - publish:api-image
+  needs: []
   resource_group: releaser-pleaser
   image:
     name: ghcr.io/apricote/releaser-pleaser:v0.9.0@sha256:94901c96bde4bc25e51eabe70d70dfe6fecb33b7b10d2da0b56dded08c4fa916
@@ -385,7 +383,9 @@ release:
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
 
 # Tags the images the default branch built from this commit as the release
-# version and `stable`, without rebuilding them.
+# version and `stable`, without rebuilding them. The release job tags the
+# commit as soon as the release MR lands, while main's pipeline is still
+# building its images, so it waits up to 45 minutes for each one.
 publish:release-images:
   stage: publish
   image: docker:29@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679
@@ -401,10 +401,16 @@ publish:release-images:
   script:
     - |
       for image in docker.io/futotech/notes-server "$CI_REGISTRY_IMAGE/server" oci.futo.org/futo-notes/notes-storage oci.futo.org/futo-notes/notes-api; do
-        if ! docker buildx imagetools inspect "$image:$CI_COMMIT_SHORT_SHA" >/dev/null; then
-          echo "$image:$CI_COMMIT_SHORT_SHA is missing: run the $CI_DEFAULT_BRANCH pipeline for $CI_COMMIT_SHA, then retry this job"
-          exit 1
-        fi
+        tries=0
+        until docker buildx imagetools inspect "$image:$CI_COMMIT_SHORT_SHA" >/dev/null 2>&1; do
+          tries=$((tries + 1))
+          if [ "$tries" -ge 90 ]; then
+            echo "$image:$CI_COMMIT_SHORT_SHA is missing: check the $CI_DEFAULT_BRANCH pipeline for $CI_COMMIT_SHA, then retry this job"
+            exit 1
+          fi
+          echo "waiting for $image:$CI_COMMIT_SHORT_SHA"
+          sleep 30
+        done
         docker buildx imagetools create --tag "$image:$CI_COMMIT_TAG" --tag "$image:stable" "$image:$CI_COMMIT_SHORT_SHA" || exit 1
       done
   rules:
