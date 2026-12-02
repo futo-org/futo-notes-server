@@ -1,6 +1,8 @@
 # Base images pinned by digest so the publish jobs' scan build and push build
 # resolve the same bytes; Renovate keeps the digests current.
-FROM golang:1.27-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS builder
+# The builder runs on the build platform and cross-compiles (CGO is off), so a
+# multi-platform build never compiles Go under QEMU.
+FROM --platform=$BUILDPLATFORM golang:1.27-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS builder
 
 ARG TARGETOS
 ARG TARGETARCH
