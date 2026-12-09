@@ -3,4 +3,9 @@
 {{define "main" -}}
 <h1>Something went wrong</h1>
 <p><a href="/dashboard">Back to your account</a></p>
+{{- if .SwitchAccount}}
+{{- /* A refused sign-up leaves the provider's session in this browser, so
+       signing in again would pick the same account. */}}
+<p><a href="/account/sign-out">Sign in with a different account</a></p>
+{{- end}}
 {{- end}}

@@ -68,6 +68,9 @@ func (h *harness) expectSignupRefused(sub string, extra url.Values) {
 	res := browser.dashboardCallback(sub, extra)
 	expectRenderedError(h.t, res, http.StatusForbidden)
 	expectContains(h.t, res, signupRefusal)
+	// The provider still holds the refused account's session, so the page
+	// must offer the way to end it and sign in as someone else.
+	expectContains(h.t, res, `href="/account/sign-out"`)
 	expectLacks(h.t, res, "futo.org", "futo.tech")
 	if res.header.Get("Content-Security-Policy") == "" || res.header.Get("Cache-Control") != "no-store" {
 		h.t.Fatalf("refusal page headers = %v, want the dashboard's", res.header)
@@ -136,6 +139,25 @@ func TestSignupRefusedOutsideAllowedDomains(t *testing.T) {
 	} {
 		sub := h.newSub()
 		h.expectSignupRefused(sub, url.Values{"email": {email(sub)}})
+	}
+}
+
+// A browser signed in to Notes that is refused as someone else is not sent
+// to the FUTO account sign-out page: that page leaves the Notes session
+// alive, and the dashboard it can go back to has Sign out.
+func TestSignupRefusalKeepsASignedInBrowserOnTheDashboard(t *testing.T) {
+	h := restrictedHarness(t)
+	sub := h.newSub()
+	browser := h.client()
+	expectSignedIn(t, browser.dashboardCallback(sub, url.Values{"email": {sub + "@futo.org"}}))
+
+	other := h.newSub()
+	res := browser.dashboardCallback(other, url.Values{"email": {other + "@example.test"}})
+	expectRenderedError(t, res, http.StatusForbidden)
+	expectContains(t, res, signupRefusal, `href="/dashboard"`)
+	expectLacks(t, res, "/account/sign-out")
+	if a := browser.account(); a.User.Email != sub+"@futo.org" {
+		t.Fatalf("account after the refusal = %#v, want the first sign-in's", a)
 	}
 }
 

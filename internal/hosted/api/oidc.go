@@ -250,7 +250,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 			redirectApp(w, r, login, url.Values{"error": {codeSignupNotAllowed}})
 			return
 		}
-		callbackError(w, r, http.StatusForbidden, "Sign-ups are limited to approved email domains.")
+		signupRefused(w, r)
 		return
 	}
 	if err != nil {
@@ -326,6 +326,21 @@ const (
 func callbackError(w http.ResponseWriter, r *http.Request, status int, message string) {
 	dashboardHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		renderDashboardError(w, r, status, message)
+	})).ServeHTTP(w, r)
+}
+
+// signupRefused is the dashboard's answer to a sign-up from an email domain
+// the deployment does not admit. The provider still holds that account's
+// session, so the page links to accountSignOutPath to end it; a browser
+// that carries a Notes session is not offered it, because that page does
+// not end the Notes session.
+func signupRefused(w http.ResponseWriter, r *http.Request) {
+	_, err := r.Cookie(syncapi.SessionCookie)
+	dashboardHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeTemplate(w, r, http.StatusForbidden, "error", "layout", dashboardView{
+			Error:         "Sign-ups are limited to approved email domains.",
+			SwitchAccount: err != nil,
+		})
 	})).ServeHTTP(w, r)
 }
 

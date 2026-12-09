@@ -147,6 +147,9 @@ type dashboardView struct {
 	// Nav names the current page in the navigation.
 	Nav   string
 	Error string
+	// SwitchAccount offers the error page's way to sign out of the FUTO
+	// account, for a sign-up the server refused.
+	SwitchAccount bool
 
 	Account       account.Account
 	Region        *config.Region

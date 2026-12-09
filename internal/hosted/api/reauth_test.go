@@ -85,8 +85,10 @@ func TestSignInRecordsTheProvidersAuthTime(t *testing.T) {
 	}
 	dashboard := h.client()
 	start := dashboard.do(http.MethodGet, "/api/auth/oidc/start?reauthenticate=true", nil)
-	expectCallbackError(t, dashboard.do(http.MethodGet, dashboard.authorizeWith(start, sub, old), nil),
-		http.StatusForbidden, "did not confirm a fresh sign-in")
+	res = dashboard.do(http.MethodGet, dashboard.authorizeWith(start, sub, old), nil)
+	expectCallbackError(t, res, http.StatusForbidden, "did not confirm a fresh sign-in")
+	// Only a refused sign-up offers to sign out of the FUTO account.
+	expectLacks(t, res, "/account/sign-out")
 
 	expectHostedError(t, h.client().do(http.MethodGet, "/api/auth/oidc/start?reauthenticate=yes", nil),
 		http.StatusBadRequest, "invalid_request")
