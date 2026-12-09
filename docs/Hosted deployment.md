@@ -17,7 +17,7 @@ variables `OCI_REGISTRY_USER` and `OCI_REGISTRY_PASSWORD`.
 | Release | Chart | Count | Notes |
 |---|---|---|---|
 | `notes-db` | `cnpg-cluster` | 1 | CloudNativePG `Cluster`, plus barman-cloud backups when enabled. Needs the CNPG operator (and `plugin-barman-cloud` for backups) in `cnpg-system`. |
-| `notes-storage-<region>` | `storage` | 3 | One per region: `us-east`, `eu-central`, `ap-southeast`. Two replicas each. |
+| `notes-storage-<region>` | `storage` | 3 in prod, 2 in staging | One per region. Prod: `us-east`, `eu-central`, `ap-southeast`. Staging: `us-east`, `us-west`. Two replicas each. |
 | `notes-api` | `api` | 1 | Three replicas. Runs the migration hook Job. |
 
 Install order on a fresh environment:
@@ -25,7 +25,7 @@ Install order on a fresh environment:
 1. CNPG operator (and the barman-cloud plugin), then `cnpg-cluster`. Wait for
    the cluster to be ready and for its `notes-db-app` Secret to exist.
 2. The Secrets below (ExternalSecrets in prod).
-3. The three `storage` releases.
+3. Every `storage` release of the environment (see Count above).
 4. `api`. Its pre-install hook migrates the empty database before any pod
    starts.
 
@@ -60,7 +60,7 @@ plain-http cookies). Every prod release sets the following.
 
 | Value | Prod |
 |---|---|
-| `publicUrl` | the external origin, no path: `https://notes.futo.cloud` in prod, `https://notes-staging.apps.futo.network` in staging |
+| `publicUrl` | the external origin, no path: `https://notes.futo.cloud` in prod, `https://notes-staging.futo.cloud` in staging |
 | `oidcIssuer` | the Clerk instance's issuer, exactly as its discovery document's `issuer`: `https://clerk.futo.cloud` in prod |
 | `oidcClientId` | the Clerk OAuth application's client id |
 | `clerkPublishableKey` | renders `CLERK_PUBLISHABLE_KEY`: the publishable key of the same Clerk instance, `pk_live_...` for `clerk.futo.cloud` in prod. Not secret. See Clerk below. |
@@ -69,7 +69,7 @@ plain-http cookies). Every prod release sets the following.
 | `allowedEmailDomains` | renders `ALLOWED_EMAIL_DOMAINS`: the email domains a **new** account may sign up with, e.g. `[futo.org, futo.tech]`; `[]` (the chart default) lets anyone sign up. See Sign-up restriction below. |
 | `regions` | the regions file (format below) |
 | `resendApiUrl` | `https://api.resend.com` (the default; `RESEND_API_URL`) |
-| `emailFromAddress` | the `From` of every email (`EMAIL_FROM_ADDRESS`). The default, `FUTO Notes <noreply@notes.futo.cloud>`, is a **placeholder**: confirm the sending domain, verify it in Resend, then set this. |
+| `emailFromAddress` | the `From` of every email (`EMAIL_FROM_ADDRESS`). The default is `FUTO Notes <noreply@notes.futo.cloud>` (decided 2026-12-07); `notes.futo.cloud` must be verified in Resend before mail sends. |
 | `postgresClusterName` | `notes-db` |
 | `stripe.priceId` | the $5/month plan's Stripe price id; turns Stripe on (see Billing: web provider) |
 | `stripe.publishableKey` | `pk_live_...` in prod, `pk_test_...` in staging |
@@ -342,7 +342,7 @@ Do this once per account (live for prod, the sandbox for staging):
    the sandbox tests reuse it.
 2. **Webhook endpoint.** Developers, Webhooks, Add endpoint:
    `https://notes.futo.cloud/api/billing/webhooks/web` (staging:
-   `https://notes-staging.apps.futo.network/api/billing/webhooks/web`),
+   `https://notes-staging.futo.cloud/api/billing/webhooks/web`),
    listening to exactly `customer.subscription.created`,
    `customer.subscription.updated` and `customer.subscription.deleted`. Its
    signing secret goes in the Secret as `STRIPE_WEBHOOK_SECRET`. The
@@ -442,7 +442,7 @@ talk to Clerk's OAuth endpoints directly.
   | Environment | Redirect URI |
   |---|---|
   | Prod | `https://notes.futo.cloud/api/auth/oidc/callback` |
-  | Staging | `https://notes-staging.apps.futo.network/api/auth/oidc/callback` |
+  | Staging | `https://notes-staging.futo.cloud/api/auth/oidc/callback` |
   | Local | `http://localhost:3005/api/auth/oidc/callback`, only when pointing local dev at a real Clerk OAuth application (the development instance's) instead of mock-oidc. |
 - Scopes requested: `openid profile email`. The API reads `email`,
   `email_verified`, `name` and `preferred_username` from the ID token only and
@@ -644,8 +644,8 @@ Access tokens live 24 h; admin tokens live 5 min.
 
 1. `mise run keygen -kid api-<date> -out api-<date>`.
 2. In **every** region's `notes-storage-<region>` Secret, set `API_PUBLIC_KEYS`
-   to the old **and** new public blocks (concatenated). Restart all three
-   storage Deployments and wait for the rollouts to finish. Storage now accepts
+   to the old **and** new public blocks (concatenated). Restart every
+   storage Deployment of the environment and wait for the rollouts to finish. Storage now accepts
    both keys.
 3. In `notes-api`, set `API_SIGNING_KEY` to the new private block. Restart the
    API Deployment. New tokens carry the new kid.

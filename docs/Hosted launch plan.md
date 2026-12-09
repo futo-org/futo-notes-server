@@ -23,7 +23,7 @@ Status:
 |---|---|
 | Vault unlock under SSO | A **vault passphrase**, separate from the Zitadel login, **plus a recovery key and QR device pairing**. The apps already implement all three. The server adds what the recovery key and pairing need (B1, B2). |
 | Redirect scheme | Release apps sign in through `tech.futo.notes`, dev builds through `tech.futo.notes.dev`. Desktop uses a loopback redirect (always allowed). |
-| Hostnames | Prod `https://notes.futo.cloud`, staging `https://notes-staging.apps.futo.network`. |
+| Hostnames | Prod `https://notes.futo.cloud`, staging `https://notes-staging.futo.cloud`. |
 | Payment providers | **Pluggable.** The web provider is **Stripe**. App Store and Play are providers behind the same interface. |
 | Web customer matching | Each FUTO account is a Stripe Customer carrying `metadata.sub`, its OIDC `sub`; checkouts and subscriptions carry the same `sub`. **Never matched by email.** |
 | Web checkout | **Routed by billing country** (2026-11-17), asked first and prefilled from the browser's language. Countries in `STRIPE_SELF_PAYMENT_COUNTRIES` pay on **our own page** (Stripe's Payment Element for the card, paid by the server after it checks the billing country; USD, cards only), with FUTO as merchant of record. **Every other country** goes to **Stripe Managed Payments** (Stripe as merchant of record) by a **redirect** to Stripe's hosted Checkout. Countries Managed Payments refuses (China, Cuba, Iran, Kosovo, North Korea, Russia, Syria, Ascension Island, Tristan da Cunha) that are not self-payment countries are told paying on the web isn't available yet. Other providers (Polar) may take routes later. |
@@ -492,8 +492,7 @@ The API gains a mail sender, modelled on Backups (`~/src/backups/docs/email.md`)
 - **Config.**
   - `RESEND_API_KEY` (secret).
   - `RESEND_API_URL`, `https://api.resend.com` by default.
-  - `EMAIL_FROM_ADDRESS`, for example `FUTO Notes <noreply@notes.futo.cloud>` (the
-    domain is to confirm).
+  - `EMAIL_FROM_ADDRESS`, `FUTO Notes <noreply@notes.futo.cloud>` by default.
 - **Without a key** the sender logs and skips every send, so environments that don't
   care about email keep working.
 - **Dev.** A mock Resend server delivers into Mailpit, both in `compose.hosted.yml`,
@@ -521,4 +520,4 @@ throughout.
 ## Open questions
 
 1. ~~The web provider.~~ Decided 2026-11-17: Stripe (S7).
-2. The `From` domain for email.
+2. ~~The `From` domain for email.~~ Decided 2026-12-07: `noreply@notes.futo.cloud`.
