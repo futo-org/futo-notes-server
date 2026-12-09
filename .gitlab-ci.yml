@@ -1,9 +1,11 @@
 default:
   interruptible: true
-  # futo-2 (64 cores, 188 GB): Docker executor, privileged, so each job's
-  # docker:dind service runs its own daemon with TLS.
+  # notes-server-ci: futo-2 (runner 116, 64 cores, 188 GB) and
+  # futonotesdebianrunner1 (runner 113). Both are privileged Docker executors,
+  # so each job's docker:dind service runs its own daemon with TLS. Two runners
+  # keep main moving when one is down or rate-limited by Docker Hub.
   tags:
-    - nutgood-big-runner
+    - notes-server-ci
 
 stages:
   - test
