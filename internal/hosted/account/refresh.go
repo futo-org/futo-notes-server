@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"futo-notes-server/internal/auth"
+	"futo-notes-server/internal/db"
 	"futo-notes-server/internal/hosted/billing"
 )
 
@@ -30,9 +31,13 @@ var (
 )
 
 // issueRefreshToken creates a storage refresh token for sessionID through q
-// and returns it raw. Only its hash is stored.
-func (s *Store) issueRefreshToken(ctx context.Context, q execer, sessionID string) (string, error) {
+// and returns it raw, an agent credential when agent is set. Only its hash is
+// stored.
+func (s *Store) issueRefreshToken(ctx context.Context, q execer, sessionID string, agent bool) (string, error) {
 	token := auth.GenerateToken()
+	if agent {
+		token = auth.GenerateAgentToken()
+	}
 	_, err := q.ExecContext(ctx, `INSERT INTO storage_refresh_tokens (token_hash, session_id, created_at)
 		VALUES ($1, $2, $3)`, auth.HashToken(token), sessionID, s.now())
 	if err != nil {
@@ -41,22 +46,40 @@ func (s *Store) issueRefreshToken(ctx context.Context, q execer, sessionID strin
 	return token, nil
 }
 
+// IssueStorageToken issues the first storage refresh token of the agent
+// session sessionID in tx, the transaction that opened it, and returns it
+// raw. It is the hosted IssueStorageToken of invite redeems. The token is an
+// agent credential, so an exchange by a server from before agent sessions,
+// which would mint a write grant, never finds it.
+func (s *Store) IssueStorageToken(ctx context.Context, tx *db.Tx, sessionID string) (string, error) {
+	return s.issueRefreshToken(ctx, tx, sessionID, true)
+}
+
 // successor is the token that replaces token when it is exchanged. Deriving
 // it rather than drawing it at random makes the exchange idempotent: the
 // server can hand the same successor out again without ever storing it raw.
+// An agent credential's successor is one too.
 func (s *Store) successor(token string) string {
 	mac := hmac.New(sha256.New, s.rotationKey)
 	mac.Write([]byte(token))
-	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	next := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	if auth.IsAgentCredential(token) {
+		return auth.AgentTokenPrefix + next
+	}
+	return next
 }
 
 // Exchange is the outcome of exchanging a storage refresh token.
 type Exchange struct {
 	UserID   string
 	RegionID string
-	// Entitled reports that the account may write: its storage access token
-	// gets the write scope.
+	// Entitled reports that the account has a subscription that lets it
+	// write.
 	Entitled bool
+	// Kind and Access are the session's: an agent session gets an agent's
+	// storage access token, and one paired with read access may not upload.
+	Kind   auth.Kind
+	Access auth.Access
 	// RefreshToken replaces the exchanged token.
 	RefreshToken string
 	// Reissued reports that the token had been exchanged before and
@@ -90,13 +113,13 @@ func (s *Store) ExchangeRefreshToken(ctx context.Context, token string) (Exchang
 	var expiresAt time.Time
 	var exchange Exchange
 	var region sql.NullString
-	err = tx.QueryRowContext(ctx, `SELECT t.session_id, t.rotated_at, s.expires_at, u.id, u.region_id, u.deletion_requested_at, u.purge_at,
+	err = tx.QueryRowContext(ctx, `SELECT t.session_id, t.rotated_at, s.expires_at, s.kind, s.access, u.id, u.region_id, u.deletion_requested_at, u.purge_at,
 			`+billing.EntitledSQL("u.id")+`
 		FROM storage_refresh_tokens t
 		JOIN sessions s ON s.id = t.session_id
 		JOIN users u ON u.id = s.user_id
 		WHERE t.token_hash = $1 FOR UPDATE OF t`, hash).
-		Scan(&sessionID, &rotatedAt, &expiresAt, &exchange.UserID, &region, &deletionRequestedAt, &purgeAt, &exchange.Entitled)
+		Scan(&sessionID, &rotatedAt, &expiresAt, &exchange.Kind, &exchange.Access, &exchange.UserID, &region, &deletionRequestedAt, &purgeAt, &exchange.Entitled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Exchange{}, ErrInvalidRefreshToken
 	}

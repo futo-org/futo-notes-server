@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -69,4 +70,23 @@ func TestHandleDevJobReturnsCountsAndErrors(t *testing.T) {
 			t.Fatalf("body = %q", body)
 		}
 	})
+}
+
+// TestDevUIDrawsAFreshInviteToken keeps the demo from shipping a usable invite
+// token: pressing Send on the invite form must not create an invite anyone
+// who has read this page can redeem.
+func TestDevUIDrawsAFreshInviteToken(t *testing.T) {
+	response := httptest.NewRecorder()
+	dialect, err := db.ParseDialect("sqlite:/var/lib/futo/notes.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handleDevUI(db.Wrap(nil, dialect))(response, httptest.NewRequest(http.MethodGet, "/dev", nil))
+	body := response.Body.String()
+	if token := regexp.MustCompile(`"token": ?"[A-Za-z0-9_-]{43}"`).FindString(body); token != "" {
+		t.Fatalf("the dev UI ships a valid invite token: %s", token)
+	}
+	if !strings.Contains(body, "crypto.getRandomValues(new Uint8Array(32))") {
+		t.Fatal("the dev UI does not draw invite tokens from crypto.getRandomValues")
+	}
 }

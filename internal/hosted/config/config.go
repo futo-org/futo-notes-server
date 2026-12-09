@@ -22,6 +22,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"futo-notes-server/internal/clientip"
 	"futo-notes-server/internal/hosted/account"
 	"futo-notes-server/internal/hosted/billing/appstore"
 	"futo-notes-server/internal/hosted/billing/play"
@@ -79,6 +80,9 @@ type Config struct {
 	WebBilling   WebBilling
 	CookieSecure bool
 	DevUI        bool
+	// TrustedProxies are the load balancers and ingress proxies whose
+	// X-Forwarded-For is believed (TRUSTED_PROXIES); none by default.
+	TrustedProxies clientip.Proxies
 	// DrainDelay is how long readiness fails before the listener closes, and
 	// ShutdownTimeout how long in-flight requests may then take.
 	DrainDelay      time.Duration
@@ -202,6 +206,9 @@ func Load(getenv Getenv) (Config, error) {
 		return Config{}, err
 	}
 	if cfg.DevUI, err = hostedenv.Bool(getenv, "DEV_UI", false); err != nil {
+		return Config{}, err
+	}
+	if cfg.TrustedProxies, err = clientip.ParseProxies(getenv("TRUSTED_PROXIES")); err != nil {
 		return Config{}, err
 	}
 	if cfg.WebBilling, err = loadWebBilling(getenv, cfg.DevUI, cfg.PublicURL); err != nil {

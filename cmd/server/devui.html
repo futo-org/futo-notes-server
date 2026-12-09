@@ -248,7 +248,50 @@ const endpoints = [
       return `/api/collections/${encodeURIComponent(cid)}/create-mutations/${encodeURIComponent(mID)}`;
     },
   },
+  {
+    method: 'POST', path: '/api/invites', desc: 'create a one-time agent invite (full sessions only) for a collection whose key is set; every Send draws a fresh 32-byte token into the body and the redeem form below, max 10 pending',
+    rawBody: '{"collection_id": "<collection id>", "token": "<drawn on Send>", "access": "write", "sealed_key": "c2VhbGVk"}',
+    drawsInviteToken: true,
+  },
+  { method: 'GET', path: '/api/invites', desc: 'pending invites, newest first' },
+  {
+    method: 'GET', path: '/api/invites/:id', desc: 'one invite in any status, with the session it created',
+    input: { type: 'text', placeholder: 'invite id' },
+    pathFor: v => `/api/invites/${encodeURIComponent(v.trim())}`,
+  },
+  {
+    method: 'DELETE', path: '/api/invites/:id', desc: 'cancel a pending invite; 204 also when already used, cancelled or expired',
+    input: { type: 'text', placeholder: 'invite id' },
+    pathFor: v => `/api/invites/${encodeURIComponent(v.trim())}`,
+  },
+  {
+    method: 'POST', path: '/api/invites/redeem', desc: 'redeem an invite for an agent session; no session needed, works once, rate-limited',
+    rawBody: '{"token": "<from Send on POST /api/invites>", "device_name": "Dev agent"}',
+    redeemsInvite: true,
+  },
+  {
+    method: 'GET', path: '/pair/:token', desc: 'the plain-text page an agent sees when it fetches a pairing link',
+    input: { type: 'text', placeholder: 'token' },
+    pathFor: v => `/pair/${encodeURIComponent(v.trim())}`,
+  },
+  { method: 'GET', path: '/api/sessions', desc: 'this user\'s live sessions (devices and agents), most recently used first' },
+  {
+    method: 'DELETE', path: '/api/sessions/:id', desc: 'sign a session out; its token gets 401 and its sync event stream ends',
+    input: { type: 'text', placeholder: 'session id' },
+    pathFor: v => `/api/sessions/${encodeURIComponent(v.trim())}`,
+  },
 ];
+
+const b64url = bytes => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+// withToken returns the JSON object text with exactly one "token" field,
+// token, and the rest as typed; null when text is not a JSON object.
+function withToken(text, token) {
+  let body;
+  try { body = JSON.parse(text); } catch { return null; }
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) return null;
+  return JSON.stringify({ ...body, token });
+}
 
 function splitValues(value) {
   return value.split(',').map(part => part.trim());
@@ -347,6 +390,9 @@ sseButton.addEventListener('click', () => {
   };
 });
 
+// The redeem card, which receives each token the invite card draws.
+let redeemCard = null;
+
 for (const ep of endpoints) {
   const card = document.createElement('div');
   card.className = 'card';
@@ -368,6 +414,7 @@ for (const ep of endpoints) {
   card.querySelector('button').addEventListener('click', () => send(ep, card));
   const input = card.querySelector('input');
   if (input) input.addEventListener('keydown', e => { if (e.key === 'Enter') send(ep, card); });
+  if (ep.redeemsInvite) redeemCard = card;
   cards.appendChild(card);
 }
 
@@ -377,6 +424,19 @@ async function send(ep, card) {
   if (ep.pathFor) path = ep.pathFor(card.querySelector('input:not(.mutation-id)[type="text"], input[type="password"]').value);
   const mutationId = card.querySelector('.mutation-id')?.value;
   if (mutationId) opts.headers['Mutation-Id'] = mutationId;
+  // The token an invite create sends; the redeem form gets it once the
+  // invite exists.
+  let drawn = null;
+  if (ep.drawsInviteToken) {
+    // A fixed token would be a credential anyone reading this page holds.
+    const token = b64url(crypto.getRandomValues(new Uint8Array(32)));
+    const body = card.querySelector('textarea');
+    const sent = withToken(body.value, token);
+    if (sent !== null) {
+      body.value = sent;
+      drawn = token;
+    }
+  }
   if (ep.body) {
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(ep.body(card.querySelector('input').value));
@@ -401,6 +461,8 @@ async function send(ep, card) {
   try {
     const res = await fetch(path, opts);
     const elapsed = Math.round(performance.now() - start);
+    const redeem = redeemCard?.querySelector('textarea');
+    if (drawn && res.ok && redeem) redeem.value = withToken(redeem.value, drawn) ?? JSON.stringify({ token: drawn });
     const octets = (ep.binary || ep.frames) && res.ok;
     const buffer = octets ? await res.arrayBuffer() : null;
     const text = octets ? '' : await res.text();

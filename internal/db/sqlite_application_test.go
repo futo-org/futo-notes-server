@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -31,7 +32,7 @@ func TestSQLiteApplicationLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(applied) != 1 || applied[0] != "001_baseline" {
+	if !slices.Equal(applied, []string{"001_baseline", "002_agent_pairing"}) {
 		t.Fatalf("applied migrations = %v", applied)
 	}
 	if again, err := db.Migrate(ctx, database); err != nil || len(again) != 0 {
@@ -193,8 +194,8 @@ func TestSQLiteConcurrentMigration(t *testing.T) {
 		}
 		totalApplied += len(result.applied)
 	}
-	if totalApplied != 1 {
-		t.Fatalf("concurrent migration runs applied %d migrations, want 1", totalApplied)
+	if totalApplied != 2 {
+		t.Fatalf("concurrent migration runs applied %d migrations, want 2", totalApplied)
 	}
 }
 

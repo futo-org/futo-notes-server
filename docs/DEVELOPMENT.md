@@ -151,7 +151,8 @@ derive from it). Its Secret `notes-storage-<region>` must hold
 ### API service
 
 `cmd/api` is the hosted API: the sync contract without the blob-byte routes,
-OIDC sign-in, storage tokens, and account, region and device management (API:
+OIDC sign-in, storage tokens, agent pairing (shared with `cmd/server` through
+`internal/syncapi`), and account, region and device management (API:
 `docs/openapi-hosted.yaml`). It runs on the host, not in compose, because the mock issuer's URL is
 `http://localhost:8092` and the API must reach it under the same name browsers
 do:
@@ -377,9 +378,11 @@ cookie and lands back on `/dashboard`. The dev page links there too.
 - Sign out (header) ends the Notes session and goes on to `/account/sign-out`,
   which ends the browser's Clerk session too (with a publishable key) and
   offers to sign in again with `prompt=login`.
-- Devices: every session with the device name the app signed in with (else
-  its user agent) and UTC times; **Sign out** on any
-  device but this one (this browser signs out from the header instead).
+- Devices: every session, paired agents included (the same list as
+  `GET /api/sessions`), with the device name the app signed in with or the
+  agent paired with (else its user agent) and UTC times; **Sign out** on any
+  device but this one (this browser signs out from the header instead). An
+  agent's token never opens the dashboard.
 - Delete account: explains the 30-day grace and needs `DELETE` typed to
   confirm; every other device is signed out at once. It needs a sign-in
   within the last 10 minutes: otherwise the page offers **Sign in again**

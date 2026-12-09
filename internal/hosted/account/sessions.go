@@ -9,7 +9,6 @@ import (
 
 	"futo-notes-server/internal/auth"
 	"futo-notes-server/internal/hosted/billing"
-	"futo-notes-server/internal/ids"
 )
 
 const (
@@ -62,6 +61,8 @@ type Device struct {
 	// characters; "" when it gave none, and the list falls back to UserAgent.
 	Name      string
 	UserAgent string
+	// IP is the client's address (syncapi.RemoteIP); "" when unknown.
+	IP string
 }
 
 // createSession opens a session for userID on device through q, signed in
@@ -74,20 +75,21 @@ func (s *Store) createSession(ctx context.Context, q execer, userID string, devi
 	now := s.now()
 	token, sessionID = auth.GenerateToken(), uuid.NewV7().String()
 	_, err = q.ExecContext(ctx, `INSERT INTO sessions
-		(id, user_id, access_token_hash, expires_at, created_at, last_used_at, user_agent, device_name, authenticated_at)
-		VALUES ($1, $2, $3, $4, $5, $5, $6, $7, $8)`,
-		sessionID, userID, auth.HashToken(token), now.Add(SessionTTL), now, userAgent, nullable(device.Name), authenticatedAt)
+		(id, user_id, access_token_hash, expires_at, kind, access, created_at, last_used_at, user_agent, device_name, ip, authenticated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8, $9, $10, $11)`,
+		sessionID, userID, auth.HashToken(token), now.Add(SessionTTL), string(auth.KindDevice), string(auth.AccessFull),
+		now, userAgent, nullable(device.Name), nullable(device.IP), authenticatedAt)
 	if err != nil {
 		return "", "", err
 	}
 	return token, sessionID, nil
 }
 
-// CreateSession opens a session for userID, signed in at authenticatedAt,
-// recording userAgent for the device list, and returns its raw token. Only
-// the token's hash is stored.
-func (s *Store) CreateSession(ctx context.Context, userID, userAgent string, authenticatedAt time.Time) (string, error) {
-	token, _, err := s.createSession(ctx, s.database, userID, Device{UserAgent: userAgent}, authenticatedAt)
+// CreateSession opens a session for userID on device, signed in at
+// authenticatedAt, and returns its raw token. Only the token's hash is
+// stored.
+func (s *Store) CreateSession(ctx context.Context, userID string, device Device, authenticatedAt time.Time) (string, error) {
+	token, _, err := s.createSession(ctx, s.database, userID, device, authenticatedAt)
 	return token, err
 }
 
@@ -111,12 +113,12 @@ func (s *Store) Reauthenticate(ctx context.Context, token, userID string, authen
 func (s *Store) Authenticate(ctx context.Context, token string) (Principal, error) {
 	var p Principal
 	var expiresAt, lastUsedAt time.Time
-	var region sql.NullString
-	err := s.database.QueryRowContext(ctx, `SELECT s.id, s.expires_at, s.last_used_at, s.authenticated_at,
+	var region, collectionID sql.NullString
+	err := s.database.QueryRowContext(ctx, `SELECT s.id, s.kind, s.access, s.collection_id, s.expires_at, s.last_used_at, s.authenticated_at,
 			u.id, u.email, u.name, u.region_id, u.deletion_requested_at, u.purge_at, `+billing.EntitledSQL("u.id")+`
 		FROM sessions s JOIN users u ON u.id = s.user_id
 		WHERE s.access_token_hash = $1`, auth.HashToken(token)).
-		Scan(&p.Session.ID, &expiresAt, &lastUsedAt, &p.AuthenticatedAt,
+		Scan(&p.Session.ID, &p.Session.Kind, &p.Session.Access, &collectionID, &expiresAt, &lastUsedAt, &p.AuthenticatedAt,
 			&p.Session.User.ID, &p.Session.User.Email, &p.Session.User.Name, &region, &p.DeletionRequestedAt, &p.PurgeAt, &p.Entitled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Principal{}, auth.ErrNoSession
@@ -124,7 +126,7 @@ func (s *Store) Authenticate(ctx context.Context, token string) (Principal, erro
 	if err != nil {
 		return Principal{}, err
 	}
-	p.RegionID = region.String
+	p.RegionID, p.Session.CollectionID = region.String, collectionID.String
 	now := s.now()
 	if !expiresAt.After(now) {
 		if _, err := s.database.ExecContext(ctx, `DELETE FROM sessions WHERE id = $1`, p.Session.ID); err != nil {
@@ -157,56 +159,4 @@ func (s *Store) SessionLive(ctx context.Context, sessionID string) (bool, error)
 		FROM sessions s JOIN users u ON u.id = s.user_id
 		WHERE s.id = $1 AND s.expires_at > $2 AND u.deletion_requested_at IS NULL)`, sessionID, s.now()).Scan(&live)
 	return live, err
-}
-
-// DeviceSession is one of a user's sessions, as the device list shows it.
-type DeviceSession struct {
-	ID         string
-	CreatedAt  time.Time
-	LastUsedAt time.Time
-	ExpiresAt  time.Time
-	UserAgent  string
-	// DeviceName is "" when the app gave none.
-	DeviceName string
-}
-
-// Sessions lists the user's live sessions, most recently used first.
-func (s *Store) Sessions(ctx context.Context, userID string) ([]DeviceSession, error) {
-	rows, err := s.database.QueryContext(ctx, `SELECT id, created_at, last_used_at, expires_at, user_agent,
-			coalesce(device_name, '')
-		FROM sessions WHERE user_id = $1 AND expires_at > $2
-		ORDER BY last_used_at DESC, id`, userID, s.now())
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	sessions := []DeviceSession{}
-	for rows.Next() {
-		var d DeviceSession
-		if err := rows.Scan(&d.ID, &d.CreatedAt, &d.LastUsedAt, &d.ExpiresAt, &d.UserAgent, &d.DeviceName); err != nil {
-			return nil, err
-		}
-		sessions = append(sessions, d)
-	}
-	return sessions, rows.Err()
-}
-
-// RevokeSession signs out one of the user's sessions, and with it the storage
-// refresh tokens it holds. It returns ErrNotFound unless the user owns it.
-func (s *Store) RevokeSession(ctx context.Context, userID, sessionID string) error {
-	if !ids.IsUUID(sessionID) {
-		return ErrNotFound
-	}
-	result, err := s.database.ExecContext(ctx, `DELETE FROM sessions WHERE id = $1 AND user_id = $2`, sessionID, userID)
-	if err != nil {
-		return err
-	}
-	n, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return ErrNotFound
-	}
-	return nil
 }

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"futo-notes-server/internal/httputil"
 	"github.com/go-chi/chi/v5"
 	"github.com/rs/zerolog/hlog"
 )
@@ -184,7 +185,7 @@ func logAccess(r *http.Request, status, size int, duration time.Duration) {
 		Int("size", size).
 		Dur("duration", duration).
 		Str("method", r.Method).
-		Str("path", r.URL.Path)
+		Str("path", httputil.LogPath(r))
 	if route := chi.RouteContext(r.Context()).RoutePattern(); route != "" {
 		event = event.Str("route", route)
 	}

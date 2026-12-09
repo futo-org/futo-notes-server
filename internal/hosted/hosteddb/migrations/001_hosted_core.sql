@@ -11,18 +11,9 @@ alter table users
 
 create index idx_users_purge_at on users (purge_at) where purge_at is not null;
 
-alter table sessions
-    add column created_at timestamptz not null default now(),
-    add column last_used_at timestamptz not null default now(),
-    add column user_agent text not null default '',
-    add column device_name text,
-    -- When the user last proved who they are to the identity provider for
-    -- this session: the ID token's auth_time, or the callback time without
-    -- one. Account deletion needs it recent.
-    add column authenticated_at timestamptz not null default now();
-
-create index idx_sessions_user on sessions (user_id);
-create index idx_sessions_expires_at on sessions (expires_at);
+-- Session columns (device name, created and last-used times, user agent,
+-- authenticated_at) and their indexes live in the shared track's
+-- 012_agent_pairing, so hosted and self-hosted keep one sessions table.
 
 -- Every token a session has been issued stays until the session goes, so a
 -- rotated one presented again is recognized as reuse.

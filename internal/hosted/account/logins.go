@@ -152,7 +152,7 @@ func (s *Store) RedeemAppCode(ctx context.Context, code, codeVerifier string, de
 	if session.Token, sessionID, err = s.createSession(ctx, tx, session.User.ID, device, authenticatedAt); err != nil {
 		return AppSession{}, err
 	}
-	if session.RefreshToken, err = s.issueRefreshToken(ctx, tx, sessionID); err != nil {
+	if session.RefreshToken, err = s.issueRefreshToken(ctx, tx, sessionID, false); err != nil {
 		return AppSession{}, err
 	}
 	return session, tx.Commit()

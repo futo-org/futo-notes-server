@@ -3,15 +3,14 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"net"
 	"net/http"
-	"strconv"
 	"strings"
-	"time"
+	"unicode/utf8"
 
 	"futo-notes-server/internal/auth"
 	"futo-notes-server/internal/config"
 	"futo-notes-server/internal/db"
+	"futo-notes-server/internal/events"
 	"futo-notes-server/internal/syncapi"
 )
 
@@ -20,6 +19,8 @@ import (
 const (
 	devLoginPath      = "/api/auth/dev/login"
 	passwordLoginPath = "/api/auth/password/login"
+	// redeemPath is where an agent redeems an invite, with no session.
+	redeemPath = "/api" + syncapi.RedeemPattern
 )
 
 // loginPath returns the login endpoint of mode, or "" for an unknown mode.
@@ -34,8 +35,8 @@ func loginPath(mode config.AuthMode) string {
 }
 
 // requireAuth guards every /api/* route except the login path for the active
-// auth mode, which passes through without looking at credentials so that a
-// stale session never blocks logging in again.
+// auth mode and POST to the redeem path, which pass through without looking at
+// credentials so that a stale session never blocks logging in or pairing.
 //
 // The exemption compares the decoded request path rather than registering the
 // login route ahead of this middleware: the router keeps an escaped slash inside
@@ -45,7 +46,8 @@ func loginPath(mode config.AuthMode) string {
 func requireAuth(cfg config.Config, database *db.DB, next http.Handler) http.Handler {
 	publicPath := loginPath(cfg.AuthMode)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if publicPath != "" && r.URL.Path == publicPath {
+		if publicPath != "" && r.URL.Path == publicPath ||
+			r.Method == http.MethodPost && r.URL.Path == redeemPath {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -73,6 +75,27 @@ func requireAuth(cfg config.Config, database *db.DB, next http.Handler) http.Han
 type devLoginRequest struct {
 	Email string `json:"email"`
 	Name  string `json:"name"`
+	loginDevice
+}
+
+// loginDevice is what a logging-in app may tell about its device. Old apps
+// send neither field.
+type loginDevice struct {
+	DeviceName string `json:"device_name"`
+	DeviceID   string `json:"device_id"`
+}
+
+// normalize trims the device name and checks both fields' lengths. Its
+// errors are the client-facing 400 messages.
+func (d *loginDevice) normalize() error {
+	d.DeviceName = strings.TrimSpace(d.DeviceName)
+	if utf8.RuneCountInString(d.DeviceName) > auth.MaxDeviceName {
+		return errors.New("device_name is too long")
+	}
+	if utf8.RuneCountInString(d.DeviceID) > auth.MaxDeviceID {
+		return errors.New("device_id is too long")
+	}
+	return nil
 }
 
 // decodeDevLogin reads and normalizes a dev login body. Its errors are the
@@ -93,6 +116,9 @@ func decodeDevLogin(r *http.Request) (devLoginRequest, error) {
 	if body.Name == "" {
 		return devLoginRequest{}, errors.New("email is required")
 	}
+	if err := body.normalize(); err != nil {
+		return devLoginRequest{}, err
+	}
 	return body, nil
 }
 
@@ -103,19 +129,30 @@ type loginResponse struct {
 	User  auth.User `json:"user"`
 }
 
-// startSession opens a session for user, sets the session cookie and writes
-// the login response. action names the login flow in error logs.
-func startSession(w http.ResponseWriter, r *http.Request, cfg config.Config, database *db.DB, action string, user auth.User) {
-	token, err := auth.CreateSession(r.Context(), database, user.ID)
+// startSession opens a session for user on device, sets the session cookie
+// and writes the login response. The sessions it replaces, the user's others
+// on the same device, end with their sync event streams. action names the
+// login flow in error logs.
+func startSession(w http.ResponseWriter, r *http.Request, cfg config.Config, database *db.DB, hub *events.Hub,
+	action string, user auth.User, device loginDevice) {
+	token, replaced, err := auth.LoginSession(r.Context(), database, user.ID, auth.NewSession{
+		DeviceName: device.DeviceName,
+		DeviceID:   device.DeviceID,
+		IP:         syncapi.RemoteIP(r),
+		UserAgent:  r.UserAgent(),
+	})
 	if err != nil {
 		syncapi.ServerError(w, r, action+": creating session", err)
 		return
+	}
+	for _, sessionID := range replaced {
+		hub.End(events.SessionEnd{UserID: user.ID, SessionID: sessionID})
 	}
 	syncapi.SetSessionCookie(w, token, int(auth.SessionTTL.Seconds()), cfg.CookieSecure)
 	syncapi.WriteJSON(w, http.StatusOK, loginResponse{Token: token, User: user})
 }
 
-func handleDevLogin(cfg config.Config, database *db.DB) http.HandlerFunc {
+func handleDevLogin(cfg config.Config, database *db.DB, hub *events.Hub) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		body, err := decodeDevLogin(r)
 		if err != nil {
@@ -128,33 +165,15 @@ func handleDevLogin(cfg config.Config, database *db.DB) http.HandlerFunc {
 			syncapi.ServerError(w, r, "dev login: upserting user", err)
 			return
 		}
-		startSession(w, r, cfg, database, "dev login", u)
+		startSession(w, r, cfg, database, hub, "dev login", u, body.loginDevice)
 	}
 }
 
-// rateLimited rejects over-limit requests with a 429 before next runs,
-// keyed on the connection's remote IP.
-func rateLimited(limiter *auth.RateLimiter, next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		ip, _, err := net.SplitHostPort(r.RemoteAddr)
-		if err != nil {
-			ip = r.RemoteAddr
-		}
-		ok, retryAfter := limiter.Allow(ip, time.Now())
-		if !ok {
-			secs := max(int((retryAfter+time.Second-1)/time.Second), 1)
-			w.Header().Set("Retry-After", strconv.Itoa(secs))
-			syncapi.WriteError(w, http.StatusTooManyRequests, "too many requests")
-			return
-		}
-		next(w, r)
-	}
-}
-
-func handlePasswordLogin(cfg config.Config, database *db.DB) http.HandlerFunc {
+func handlePasswordLogin(cfg config.Config, database *db.DB, hub *events.Hub) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Password string `json:"password"`
+			loginDevice
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			syncapi.WriteError(w, http.StatusBadRequest, "invalid json")
@@ -162,6 +181,10 @@ func handlePasswordLogin(cfg config.Config, database *db.DB) http.HandlerFunc {
 		}
 		if body.Password == "" {
 			syncapi.WriteError(w, http.StatusBadRequest, "password is required")
+			return
+		}
+		if err := body.normalize(); err != nil {
+			syncapi.WriteError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 
@@ -192,6 +215,6 @@ func handlePasswordLogin(cfg config.Config, database *db.DB) http.HandlerFunc {
 			syncapi.ServerError(w, r, "password login: upserting user", err)
 			return
 		}
-		startSession(w, r, cfg, database, "password login", u)
+		startSession(w, r, cfg, database, hub, "password login", u, body.loginDevice)
 	}
 }

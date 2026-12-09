@@ -64,18 +64,35 @@ func handleHealth(database *db.DB) http.HandlerFunc {
 	}
 }
 
+// handleSyncEvents serves the sync event stream until its session ends.
+// DELETE /api/sessions ends the hub's streams of the session, which misses a
+// stream authenticated before the delete and subscribed after it: checking
+// the session once subscribed, and at every ping, closes that window.
+func handleSyncEvents(database *db.DB, hub *events.Hub) http.HandlerFunc {
+	return syncapi.HandleSyncEventsWhile(hub, syncapi.SyncPingInterval, func(r *http.Request) bool {
+		live, err := auth.SessionLive(r.Context(), database, syncapi.SessionFrom(r).ID)
+		if err != nil {
+			if r.Context().Err() == nil {
+				hlog.FromRequest(r).Error().Err(err).Msg("rechecking a sync event stream's session")
+			}
+			return false
+		}
+		return live
+	})
+}
+
 func routes(cfg config.Config, database *db.DB, blobStore *blobs.Store, eventHub *events.Hub, publisher events.Publisher) http.Handler {
 	api := chi.NewRouter()
 	api.NotFound(apiCatchAll)
 	api.MethodNotAllowed(apiCatchAll)
 	api.Use(func(next http.Handler) http.Handler { return requireAuth(cfg, database, next) })
-	endpoints := api.With(decodePathValues)
+	endpoints := api.With(decodePathValues, syncapi.RequireAccess(routeAccess))
 	switch cfg.AuthMode {
 	case config.AuthModeDev:
-		endpoints.Post(strings.TrimPrefix(devLoginPath, "/api"), handleDevLogin(cfg, database))
+		endpoints.Post(strings.TrimPrefix(devLoginPath, "/api"), handleDevLogin(cfg, database, eventHub))
 	case config.AuthModePassword:
 		endpoints.Post(strings.TrimPrefix(passwordLoginPath, "/api"),
-			rateLimited(auth.NewRateLimiter(), handlePasswordLogin(cfg, database)))
+			syncapi.RateLimited(auth.NewRateLimiter(), handlePasswordLogin(cfg, database, eventHub)))
 	}
 	handleGet(endpoints, "/auth", syncapi.HandleCurrentUser)
 	endpoints.Post("/auth/logout", syncapi.HandleLogout(database))
@@ -95,13 +112,23 @@ func routes(cfg config.Config, database *db.DB, blobStore *blobs.Store, eventHub
 	endpoints.Post("/collections/{id}/blob-objects/batch", handleBatchBlobObjects(database, blobStore, publisher))
 	handleGet(endpoints, "/collections/{id}/create-mutations/{mutationId}", syncapi.HandleRecoverCreate(database))
 	endpoints.Post("/blobs", handleUploadBlob(database, blobStore))
-	endpoints.Post("/blobs/batch", handleBatchFetchBlobs(blobStore))
-	handleGet(endpoints, "/blobs/{userId}/{blobId}", handleDownloadBlob(blobStore))
+	endpoints.Post("/blobs/batch", handleBatchFetchBlobs(database, blobStore))
+	handleGet(endpoints, "/blobs/{userId}/{blobId}", handleDownloadBlob(database, blobStore))
 	endpoints.Delete("/blobs/{userId}/{blobId}", handleDeleteBlob(database, blobStore))
-	handleGet(endpoints, "/sync/events", syncapi.HandleSyncEvents(eventHub))
+	handleGet(endpoints, "/sync/events", handleSyncEvents(database, eventHub))
+	pairing := syncapi.NewPairingRoutes(database, eventHub, nil)
+	endpoints.Post(syncapi.RedeemPattern, pairing.Redeem)
+	for _, route := range pairing.Routes() {
+		if route.Method == http.MethodGet {
+			handleGet(endpoints, route.Pattern, route.Handler)
+		} else {
+			endpoints.Method(route.Method, route.Pattern, route.Handler)
+		}
+	}
 
 	router := chi.NewRouter()
 	router.Use(
+		cfg.TrustedProxies.Middleware,
 		hlog.NewHandler(log.Logger),
 		hlog.RequestIDHandler("request_id", "X-Request-Id"),
 		hlog.RemoteAddrHandler("remote_ip"),
@@ -112,8 +139,11 @@ func routes(cfg config.Config, database *db.DB, blobStore *blobs.Store, eventHub
 	)
 	router.NotFound(http.NotFound)
 	router.MethodNotAllowed(serveMuxMethodNotAllowed(router))
-	handleGet(router, "/", syncapi.HandleCapability(syncapi.NewCapability(serverVersion, string(cfg.AuthMode), "closed")))
+	capability := syncapi.NewCapability(serverVersion, string(cfg.AuthMode), "closed")
+	capability.Pairing = &syncapi.Pairing{Version: 1}
+	handleGet(router, "/", syncapi.HandleCapability(capability))
 	handleGet(router, "/health", handleHealth(database))
+	handleGet(router, "/pair/{token}", syncapi.HandlePairPage)
 	router.Mount("/api", api)
 	if cfg.DevUI {
 		handleGet(router, "/dev", handleDevUI(database))

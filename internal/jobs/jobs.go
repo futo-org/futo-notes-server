@@ -54,6 +54,27 @@ func ReapSessions(ctx context.Context, database *db.DB) (SessionReapResult, erro
 	return SessionReapResult{Reaped: reaped}, err
 }
 
+// inviteRetention is how long an invite is kept once it expired, was used or
+// was cancelled, so GET /api/invites/{id} still says what became of it.
+const inviteRetention = 24 * time.Hour
+
+// InviteReapResult reports what ReapInvites deleted.
+type InviteReapResult struct {
+	Reaped int64 `json:"reaped"`
+}
+
+// ReapInvites deletes invites that expired, were used or were cancelled more
+// than inviteRetention ago.
+func ReapInvites(ctx context.Context, database *db.DB) (InviteReapResult, error) {
+	result, err := database.ExecContext(ctx, `DELETE FROM invites
+		WHERE expires_at < $1 OR used_at < $1 OR cancelled_at < $1`, db.Timestamp(time.Now().Add(-inviteRetention)))
+	if err != nil {
+		return InviteReapResult{}, err
+	}
+	reaped, err := result.RowsAffected()
+	return InviteReapResult{Reaped: reaped}, err
+}
+
 // ReconciliationResult reports what ReconcileStorage adopted and skipped.
 // CapHit is set when the pass stopped at its adoption limit.
 type ReconciliationResult struct {

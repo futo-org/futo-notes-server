@@ -285,7 +285,8 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	token, err := s.accounts.CreateSession(r.Context(), user.ID, r.UserAgent(), authenticatedAt)
+	token, err := s.accounts.CreateSession(r.Context(), user.ID,
+		account.Device{UserAgent: r.UserAgent(), IP: syncapi.RemoteIP(r)}, authenticatedAt)
 	if err != nil {
 		serverError(w, r, "creating session", err)
 		return
@@ -428,7 +429,7 @@ func (s *Server) handleOIDCToken(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, r, "code and code_verifier are required")
 		return
 	}
-	device := account.Device{UserAgent: r.UserAgent()}
+	device := account.Device{UserAgent: r.UserAgent(), IP: syncapi.RemoteIP(r)}
 	if body.DeviceName != nil {
 		device.Name = strings.TrimSpace(*body.DeviceName)
 		if n := utf8.RuneCountInString(device.Name); n < 1 || n > account.MaxDeviceName {

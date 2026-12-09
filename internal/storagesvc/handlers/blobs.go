@@ -69,13 +69,13 @@ func (s *Server) uploadBlob(w http.ResponseWriter, r *http.Request) {
 func (s *Server) getBlob(w http.ResponseWriter, r *http.Request) {
 	userID := auth.UserID(r.Context())
 	blobID := chi.URLParam(r, "blobId")
-	// Another user's key is reported as absent, not forbidden, as the
-	// self-hosted server does.
-	if chi.URLParam(r, "userId") != userID || !ids.IsUUID(blobID) {
+	// Another user's key, or one an agent was not granted, is reported as
+	// absent, not forbidden, as the self-hosted server does.
+	key := userID + "/" + blobID
+	if chi.URLParam(r, "userId") != userID || !ids.IsUUID(blobID) || !auth.Reads(r.Context(), key) {
 		httputil.WriteError(w, r, http.StatusNotFound, httputil.CodeNotFound, "Not Found")
 		return
 	}
-	key := userID + "/" + blobID
 	obj, err := s.Storage.GetObject(r.Context(), key, singleRange(r.Header.Get("Range")))
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
@@ -242,7 +242,7 @@ func (s *Server) streamBatch(r *http.Request, w io.Writer, userID string, keys [
 	enc := blobframe.NewEncoder(w, blobframe.MaxBatchBytes)
 	var sent int64
 	for _, key := range keys {
-		if !ids.IsOwnBlobKey(userID, key) {
+		if !ids.IsOwnBlobKey(userID, key) || !auth.Reads(r.Context(), key) {
 			if err := enc.Missing(key); err != nil {
 				return sent, err
 			}

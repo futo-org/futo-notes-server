@@ -12,6 +12,9 @@ type Capability struct {
 	Signup      string      `json:"signup"`
 	Billing     bool        `json:"billing"`
 	MutationIDs MutationIDs `json:"mutation_ids"`
+	// Pairing is set where the agent pairing routes are mounted: both
+	// servers.
+	Pairing *Pairing `json:"pairing,omitempty"`
 	// BlobStorage is "regional" on the hosted API, whose blobs live in the
 	// regional storage services. Self-hosted omits it, so its document keeps
 	// its bytes.
@@ -25,6 +28,12 @@ type MutationIDs struct {
 	Required                 bool   `json:"required"`
 	RetentionDays            int    `json:"retention_days"`
 	SuccessfulCreateOutcomes string `json:"successful_create_outcomes"`
+}
+
+// Pairing describes the server's agent pairing support in the capability
+// document. A client supports pairing iff Version is 1.
+type Pairing struct {
+	Version int `json:"version"`
 }
 
 // NewCapability returns the capability document of a server at version that

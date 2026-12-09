@@ -22,6 +22,16 @@ info:
     `blobs.read` token answer `403 write_not_allowed` and store nothing;
     reads accept either scope.
 
+    `blobs.agent` is an agent session's, which reaches one collection of
+    the account, not all of it. It uploads only when its `upload` claim is
+    true, and downloads only the blobs its `blobs` claim grants (the first
+    8 bytes of each granted key's SHA-256, concatenated, base64url): any
+    other key of the account answers as absent, `404` or a `missing` frame.
+    The agent's 24h token from `POST /api/storage/token` grants none; a 1h
+    grant from the API's `POST /api/collections/{id}/blobs/grant` names
+    the collection's blobs it asked for. A storage service from before
+    agent pairing refuses the scope (`401 invalid_token`).
+
     Every upload returns a **receipt**: a JWT signed by this region
     (`iss` = region id, `aud` = `notes-api`, `sub`, `key`, `size`, 24h) that
     the client hands to the API when an object claims the blob.
@@ -133,8 +143,8 @@ paths:
       summary: Download one blob, or a byte range of it
       description: |
         `userId` must be the token's `sub`. Another user's key, a malformed
-        `blobId` and an absent blob all answer `404`, so a key's existence
-        never leaks.
+        `blobId`, a key an agent's token does not grant and an absent blob
+        all answer `404`, so a key's existence never leaks.
 
         A single byte range (`bytes=a-b`, `bytes=a-`, `bytes=-n`) answers
         `206`. Any other `Range` value (several ranges, `last < first`,
@@ -222,7 +232,7 @@ paths:
         | status | meaning |
         |---|---|
         | `0` ok | `blobLen` bytes of blob follow |
-        | `1` missing | absent, malformed, outside the caller's namespace, or over 100 MiB; `blobLen = 0` |
+        | `1` missing | absent, malformed, outside the caller's namespace, not granted to an agent's token, or over 100 MiB; `blobLen = 0` |
         | `2` omitted | including this blob would push the response past 32 MiB; re-request it in a fresh batch; `blobLen = 0` |
 
         The cap counts every frame's 7 fixed bytes, UTF-8 key bytes, and blob
@@ -514,8 +524,9 @@ components:
       bearerFormat: JWT
       description: |
         API-signed access token: `iss` = `notes-api`, `aud` = this region,
-        `scope` = `blobs` (read and write) or `blobs.read` (read only),
-        `sub` = user id, 24h.
+        `scope` = `blobs` (read and write), `blobs.read` (read only) or
+        `blobs.agent` (an agent's: `upload` and the `blobs` it may
+        download), `sub` = user id, 24h (a `blobs.agent` grant 1h).
     adminToken:
       type: http
       scheme: bearer
@@ -563,6 +574,9 @@ components:
         `write_not_allowed`: the access token's scope is `blobs.read`, so it
         may only read. The account has no subscription; once it has one, a
         new token from `POST /api/storage/token` carries the write scope.
+        Also an agent's `blobs.agent` token without `upload`: a download
+        grant, or the token of a `read` agent or of an account that may not
+        write.
       content:
         application/json:
           schema:
@@ -605,7 +619,7 @@ components:
         | `invalid_request` | 400 | The request is malformed |
         | `unauthorized` | 401 | No Bearer token |
         | `invalid_token` | 401 | The token is expired, for another region, of the wrong kind, or invalid |
-        | `write_not_allowed` | 403 | The access token may only read (`scope` `blobs.read`) |
+        | `write_not_allowed` | 403 | The access token may not upload (`scope` `blobs.read`, or `blobs.agent` without `upload`) |
         | `not_found` | 404 | No such blob or route |
         | `method_not_allowed` | 405 | The route does not take this method |
         | `length_required` | 411 | No `Content-Length` |

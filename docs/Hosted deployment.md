@@ -82,7 +82,7 @@ plain-http cookies). Every prod release sets the following.
 | `stripe.publishableKey` | `pk_live_...` in prod, `pk_test_...` in staging |
 | `stripe.selfPaymentCountries` | renders `STRIPE_SELF_PAYMENT_COUNTRIES`: the billing countries that pay on our own checkout page, e.g. `[US]`; `[]` (the chart default) sends every country to Stripe Managed Payments (see Billing: web provider) |
 | `secretData` | `null` |
-| `env` | replaces the whole list: `API_PORT=3005`, `LOG_LEVEL=info`, `OTLP_METRICS_ENDPOINT`, `OTLP_METRICS_URL_PATH`. Drop the dev entries `COOKIE_SECURE=false` and `DRAIN_DELAY_MS=1000`: the defaults are a `Secure` cookie and 15 s. Never set `DEV_UI` (it serves `/dev`, which runs storage jobs on demand). |
+| `env` | replaces the whole list: `API_PORT=3005`, `LOG_LEVEL=info`, `OTLP_METRICS_ENDPOINT`, `OTLP_METRICS_URL_PATH`. Drop the dev entries `COOKIE_SECURE=false` and `DRAIN_DELAY_MS=1000`: the defaults are a `Secure` cookie and 15 s. Never set `DEV_UI` (it serves `/dev`, which runs storage jobs on demand). Add `TRUSTED_PROXIES` (see Network paths). |
 
 `useDevKeys` stays `false` in every chart outside local development: the dev
 keys are committed.
@@ -751,6 +751,36 @@ track (bookkeeping table `hosted_migrations`). The chart runs it as a Helm
 | all pods | OTLP endpoint | metrics |
 
 Storage never calls the API. Replicas of the API never call each other.
+
+### Client addresses behind the ingress
+
+The API sees the ingress controller's or load balancer's address, not the
+client's. Set `TRUSTED_PROXIES` in `env` to the addresses or CIDR ranges the
+API sees those proxies at (the ingress pods' range, and the load balancer's if
+it forwards `X-Forwarded-For` too), comma-separated. For a request from one of
+them, the API reads `X-Forwarded-For` from the right, skips every trusted
+address, and takes the first other one as the client; entries further left
+are never believed. That address is what the per-address limit on
+`POST /api/invites/redeem` counts, what a session records and the device list
+shows, and what the access log's `remote_ip` says. Unset, the default, every
+client counts as the ingress: one redeem limit for everyone behind each
+ingress pod. Never include a range a client can connect from directly: such a
+client could choose its own address.
+
+The redeem limit (10 attempts per 60 seconds per client address) is counted
+in each API replica's memory, so with N replicas a client gets up to N times
+that across them. For a hard cap, rate-limit `POST /api/invites/redeem` per
+client at the ingress as well.
+
+### Pairing links in logs
+
+A pairing link is `<publicUrl>/pair/<token>#<secret>`, and an agent may fetch
+it. The `<token>` alone redeems the invite (the secret after `#` never leaves
+the client), so it must not reach logs. The API's own access, error and panic
+logs record such a path as `/pair/[redacted]`. Configure the ingress, load
+balancer and any CDN in front of the API not to log the path of `/pair/*`
+requests (or not to log those requests at all); a link expires 30 minutes after
+it was made and works once.
 
 ## Observability
 

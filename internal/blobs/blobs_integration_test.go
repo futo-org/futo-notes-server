@@ -2,6 +2,7 @@ package blobs_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"futo-notes-server/internal/blobs"
@@ -62,6 +63,25 @@ func TestBlobDeleteLifecycle(t *testing.T) {
 	legacy := userID + "/" + uuid.NewV7().String()
 	if err := store.Put(legacy, []byte("legacy")); err != nil {
 		t.Fatal(err)
+	}
+	// An agent may not: it deletes only blobs staged for its collection.
+	collectionID := uuid.NewV7().String()
+	if _, err := blobs.DeleteIn(ctx, database, store, userID, collectionID, legacy); !errors.Is(err, blobs.ErrNotFound) || !onDisk(legacy) {
+		t.Fatalf("an agent's delete of an untracked file: err=%v onDisk=%v", err, onDisk(legacy))
+	}
+	unbound, err := blobs.Stage(ctx, database, store, userID, []byte("unbound"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := blobs.DeleteIn(ctx, database, store, userID, collectionID, unbound); !errors.Is(err, blobs.ErrNotFound) || !onDisk(unbound) {
+		t.Fatalf("an agent's delete of a full session's staged blob: err=%v onDisk=%v", err, onDisk(unbound))
+	}
+	bound, err := blobs.StageIn(ctx, database, store, userID, collectionID, []byte("bound"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deleted, err := blobs.DeleteIn(ctx, database, store, userID, collectionID, bound); err != nil || !deleted || onDisk(bound) {
+		t.Fatalf("an agent's delete of its collection's staged blob: deleted=%v err=%v", deleted, err)
 	}
 	if deleted, err := blobs.Delete(ctx, database, store, userID, legacy); err != nil || !deleted {
 		t.Fatalf("legacy delete: deleted=%v err=%v", deleted, err)

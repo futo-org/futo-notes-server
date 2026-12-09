@@ -117,6 +117,7 @@ func TestLoadRejects(t *testing.T) {
 		"bad drain delay":      {"DRAIN_DELAY_MS": "-1"},
 		"bad resend url":       {"RESEND_API_URL": "api.resend.com"},
 		"bad from address":     {"EMAIL_FROM_ADDRESS": "FUTO Notes"},
+		"bad trusted proxy":    {"TRUSTED_PROXIES": "10.0.0.0/8,ingress"},
 	} {
 		env := validEnv(t)
 		maps.Copy(env, change)

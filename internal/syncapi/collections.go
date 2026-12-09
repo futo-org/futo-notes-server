@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 
+	"futo-notes-server/internal/auth"
 	"futo-notes-server/internal/collections"
 	"futo-notes-server/internal/db"
 	"futo-notes-server/internal/httputil"
@@ -34,10 +36,25 @@ type keyConflictResponse struct {
 	Error      string                  `json:"error"`
 }
 
-// HandleClaimCollection serves POST /api/collections.
+// HandleClaimCollection serves POST /api/collections. An agent session gets
+// the collection it was paired with and never creates one.
 func HandleClaimCollection(database *db.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		c, created, err := collections.Claim(r.Context(), database, SessionFrom(r).User.ID)
+		session := SessionFrom(r)
+		if session.Kind == auth.KindAgent {
+			c, err := collections.Get(r.Context(), database, session.User.ID, session.CollectionID)
+			if errors.Is(err, collections.ErrNotFound) {
+				WriteError(w, http.StatusNotFound, "not found")
+				return
+			}
+			if err != nil {
+				ServerError(w, r, "getting an agent's collection", err)
+				return
+			}
+			WriteJSON(w, http.StatusOK, collectionResponse{Collection: c})
+			return
+		}
+		c, created, err := collections.Claim(r.Context(), database, session.User.ID)
 		if err != nil {
 			ServerError(w, r, "claiming collection", err)
 			return
@@ -50,14 +67,17 @@ func HandleClaimCollection(database *db.DB) http.HandlerFunc {
 	}
 }
 
-// HandleListCollections serves GET /api/collections.
+// HandleListCollections serves GET /api/collections: the collections the
+// session reaches.
 func HandleListCollections(database *db.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		cs, err := collections.List(r.Context(), database, SessionFrom(r).User.ID)
+		session := SessionFrom(r)
+		cs, err := collections.List(r.Context(), database, session.User.ID)
 		if err != nil {
 			ServerError(w, r, "listing collections", err)
 			return
 		}
+		cs = slices.DeleteFunc(cs, func(c collections.Collection) bool { return !session.Reaches(c.ID) })
 		WriteJSON(w, http.StatusOK, collectionsResponse{Collections: cs})
 	}
 }

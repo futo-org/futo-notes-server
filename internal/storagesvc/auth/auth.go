@@ -41,6 +41,13 @@ func UserID(ctx context.Context) string {
 	return ctx.Value(contextKey{}).(hostedauth.AccessToken).UserID
 }
 
+// Reads reports whether the request's access token may download the
+// user's blob key: an agent's reads only the blobs the API granted it. It
+// panics outside an Access-protected route.
+func Reads(ctx context.Context, key string) bool {
+	return ctx.Value(contextKey{}).(hostedauth.AccessToken).Reads(key)
+}
+
 // codeWriteNotAllowed answers an upload with a read-only access token: the
 // account has no subscription, so it may read its blobs but not add any.
 const codeWriteNotAllowed = "write_not_allowed"

@@ -62,7 +62,7 @@ func TestCapabilityAndRegions(t *testing.T) {
 	h := newHarness(t)
 	c := h.client()
 	res := c.expect(http.MethodGet, "/", nil, http.StatusOK)
-	want := `{"name":"futo-notes","version":"test","auth_mode":"oidc","signup":"open","billing":false,"mutation_ids":{"supported":true,"required":false,"retention_days":30,"successful_create_outcomes":"durable"},"blob_storage":"regional"}` + "\n"
+	want := `{"name":"futo-notes","version":"test","auth_mode":"oidc","signup":"open","billing":false,"mutation_ids":{"supported":true,"required":false,"retention_days":30,"successful_create_outcomes":"durable"},"pairing":{"version":1},"blob_storage":"regional"}` + "\n"
 	if res.body != want {
 		t.Fatalf("capability = %s, want %s", res.body, want)
 	}
@@ -596,10 +596,16 @@ func TestSessionsListAndRevoke(t *testing.T) {
 		}
 	}
 
+	notFound := func(res response) {
+		t.Helper()
+		if res.status != http.StatusNotFound || res.body != `{"error":"not found"}`+"\n" {
+			t.Fatalf("response = %d %s, want the sync 404", res.status, res.body)
+		}
+	}
 	app.expect(http.MethodDelete, "/api/sessions/"+browserSession, nil, http.StatusNoContent)
 	expectHostedError(t, browser.do(http.MethodGet, "/api/account", nil), http.StatusUnauthorized, "invalid_session")
-	expectHostedError(t, app.do(http.MethodDelete, "/api/sessions/"+browserSession, nil), http.StatusNotFound, "not_found")
-	expectHostedError(t, app.do(http.MethodDelete, "/api/sessions/not-a-uuid", nil), http.StatusNotFound, "not_found")
+	notFound(app.do(http.MethodDelete, "/api/sessions/"+browserSession, nil))
+	notFound(app.do(http.MethodDelete, "/api/sessions/not-a-uuid", nil))
 
 	// Revoking a device revokes its storage refresh token too.
 	app.expect(http.MethodDelete, "/api/sessions/"+secondSession, nil, http.StatusNoContent)
@@ -614,7 +620,7 @@ func TestSessionsListAndRevoke(t *testing.T) {
 		} `json:"sessions"`
 	}
 	app.expect(http.MethodGet, "/api/sessions", nil, http.StatusOK).json(t, &mine)
-	expectHostedError(t, stranger.do(http.MethodDelete, "/api/sessions/"+mine.Sessions[0].ID, nil), http.StatusNotFound, "not_found")
+	notFound(stranger.do(http.MethodDelete, "/api/sessions/"+mine.Sessions[0].ID, nil))
 }
 
 func TestAuthenticationFailuresKeepEachSurfaceShape(t *testing.T) {
@@ -631,7 +637,11 @@ func TestAuthenticationFailuresKeepEachSurfaceShape(t *testing.T) {
 	}
 	expectHostedError(t, c.do(http.MethodGet, "/api/account", nil), http.StatusUnauthorized, "invalid_session")
 	c.bearer = ""
-	expectHostedError(t, c.do(http.MethodGet, "/api/sessions", nil), http.StatusUnauthorized, "unauthorized")
+	expectHostedError(t, c.do(http.MethodGet, "/api/account", nil), http.StatusUnauthorized, "unauthorized")
+	// The session list is shared with self-hosted, and answers in its shape.
+	if res := c.do(http.MethodGet, "/api/sessions", nil); res.status != http.StatusUnauthorized || res.body != `{"error":"unauthorized"}`+"\n" {
+		t.Fatalf("sessions without a token = %d %s", res.status, res.body)
+	}
 }
 
 func TestRemovedBlobRoutesAreAbsent(t *testing.T) {

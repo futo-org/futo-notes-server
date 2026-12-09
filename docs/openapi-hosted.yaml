@@ -33,6 +33,31 @@ info:
       slide: every authenticated request extends them, and a request
       authenticated by the session cookie gets the cookie re-issued when it
       slides.
+    - **Agent pairing.** The invite routes, `GET /pair/{token}` and the
+      session list are the self-hosted ones (tags `agents` and `sessions`,
+      sync error shape), and the capability document advertises
+      `pairing: {"version": 1}`. An invite belongs to the inviting account;
+      redeeming it is public and keyed only by its token. The redeem
+      response adds `storage_refresh_token`, so the agent reaches the
+      region's storage like an app. The session list replaces the hosted
+      device list: devices and agents in one list, the self-hosted
+      `Session` shape (`kind`, `access`, `ip` added).
+    - **Agent sessions.** A session from a redeemed invite has `read` or
+      `write` access, as on self-hosted: `read` reaches the sync reads, the
+      event stream and logout; `write` adds collection claim and object
+      writes, the batch claim included. Every other operation, the account,
+      region, deletion, restore, billing, pairing relay, invite and session
+      operations included, answers `403` with code `forbidden_for_access`
+      in its surface's shape, and so does any operation added later; the
+      dashboard does not open with an agent's token. As on self-hosted, an
+      agent reaches only the collection its invite named, and deleting that
+      collection signs it out and spends its storage refresh token. `POST
+      /api/storage/token` takes an agent's refresh token too, and returns an
+      agent's access token (`scope` `blobs.agent`): it uploads only for a
+      `write` agent of an account that may write, and downloads nothing.
+      The agent downloads its collection's blobs with a grant from
+      `POST /api/collections/{id}/blobs/grant`, which names only that
+      collection's blobs.
     - **Recovery envelope.** Vault key material also carries an optional
       second wrapping of the vault key, under a recovery key
       (`recovery_key_salt`, `recovery_key_kdf`,
@@ -56,12 +81,12 @@ info:
       days later, every sync operation except logout, the pairing relay,
       and `POST /api/storage/token`, answer
       `403 {"code": "account_pending_deletion", "error": "account pending deletion", "purge_at": "<time>"}`.
-      Account, session and restore operations keep working.
+      Account, session, invite and restore operations keep working.
 
     ## Two error shapes
 
-    - Operations of the sync contract (tag `sync`, plus `GET /`) keep its
-      body, `{"error": "..."}`, and its two `401` bodies. Failures only the
+    - Operations of the sync contract (tags `sync`, `agents` and
+      `sessions`, plus `GET /`) keep its body, `{"error": "..."}`, and its two `401` bodies. Failures only the
       hosted API has (a pending deletion, a rejected or spent receipt, an
       unknown key field) add the stable `code` the sync contract's
       `invalid_session` body already carries: `{"code": "...", "error": "..."}`.
@@ -200,7 +225,9 @@ tags:
   - name: account
     description: Account, region and deletion
   - name: sessions
-    description: Signed-in devices
+    description: Signed-in devices and paired agents
+  - name: agents
+    description: One-time invites that pair a coding agent or other client with the vault, without signing in
   - name: pairing
     description: The relay that hands the vault key from an unlocked device to a new one
   - name: billing
@@ -589,6 +616,12 @@ paths:
         token's scope is `blobs.read`: storage serves its blobs but refuses
         uploads (`403 write_not_allowed`). Exchange again after subscribing
         for a token that may write.
+
+        An agent session's refresh token gets an agent's access token
+        (`scope` `blobs.agent`). It uploads only when the agent has `write`
+        access and the account may write (`upload: true`), and it downloads
+        none of the account's blobs: storage answers its downloads as absent.
+        The agent downloads with a grant (`createBlobGrant`).
       requestBody:
         required: true
         content:
@@ -620,7 +653,8 @@ paths:
                       service: `aud` = region id,
                       `sub` = user id, `scope` = `blobs` (read and write), or
                       `blobs.read` (read only) for an account without a
-                      subscription while billing is on.
+                      subscription while billing is on, or `blobs.agent`
+                      for an agent session (see above).
                   expires_at:
                     type: string
                     format: date-time
@@ -807,7 +841,12 @@ paths:
       security:
         - bearerAuth: []
         - cookieAuth: []
-      summary: The caller's signed-in devices
+      summary: The caller's signed-in devices and paired agents (full sessions only)
+      description: |
+        As self-hosted (`openapi.yaml`, `listSessions`): one list of every
+        live session, devices (`kind: device`, `access: full`) and agents
+        (`kind: agent`) alike, most recently used first. In the sync error
+        shape. Works while a deletion is pending.
       responses:
         "200":
           description: Every live session of the caller
@@ -821,11 +860,13 @@ paths:
                   sessions:
                     type: array
                     items:
-                      $ref: "#/components/schemas/Session"
+                      $ref: "openapi.yaml#/components/schemas/Session"
         "401":
-          $ref: "#/components/responses/HostedUnauthorized"
+          $ref: "#/components/responses/SyncUnauthorized"
+        "403":
+          $ref: "openapi.yaml#/components/responses/ForbiddenForAccess"
         "500":
-          $ref: "#/components/responses/HostedServerError"
+          $ref: "#/components/responses/SyncServerError"
 
   /api/sessions/{id}:
     delete:
@@ -834,11 +875,13 @@ paths:
       security:
         - bearerAuth: []
         - cookieAuth: []
-      summary: Sign a device out
+      summary: Sign a device or agent out (full sessions only)
       description: |
-        Deletes the session and the storage refresh token bound to it. The
-        device's storage access token keeps working until it expires (at
-        most 24h). Revoking the current session is allowed.
+        Deletes the session and the storage refresh tokens bound to it, and
+        ends its `/api/sync/events` streams. The session's storage access
+        token keeps working until it expires (at most 24h). Revoking the
+        current session is allowed. In the sync error shape. Works while a
+        deletion is pending.
       parameters:
         - name: id
           in: path
@@ -850,18 +893,261 @@ paths:
         "204":
           description: Revoked
         "401":
-          $ref: "#/components/responses/HostedUnauthorized"
+          $ref: "#/components/responses/SyncUnauthorized"
+        "403":
+          $ref: "openapi.yaml#/components/responses/ForbiddenForAccess"
         "404":
-          description: "`not_found`: no such session of the caller's"
-          headers:
-            X-Request-Id:
-              $ref: "#/components/headers/RequestId"
+          $ref: "openapi.yaml#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/SyncServerError"
+
+  /api/invites:
+    post:
+      operationId: createInvite
+      tags: [agents]
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      summary: Create a one-time agent invite (full sessions only)
+      description: |
+        As self-hosted (`openapi.yaml`, `createInvite`). The invite belongs to
+        the caller's account and is for `collection_id`, which must be the
+        caller's and already hold vault key material; creating an invite
+        never creates a collection.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [collection_id, token, access, sealed_key]
+              properties:
+                collection_id:
+                  type: string
+                  format: uuid
+                token:
+                  type: string
+                  pattern: "^[A-Za-z0-9_-]{43}$"
+                access:
+                  $ref: "openapi.yaml#/components/schemas/InviteAccess"
+                sealed_key:
+                  type: string
+                  minLength: 1
+                  maxLength: 1024
+      responses:
+        "201":
+          description: Invite created
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/HostedError"
+                $ref: "openapi.yaml#/components/schemas/InviteEnvelope"
+        "400":
+          description: Invalid JSON, no `collection_id`, or an invalid `token`, `access` or `sealed_key`
+          content:
+            application/json:
+              schema:
+                $ref: "openapi.yaml#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/SyncUnauthorized"
+        "403":
+          $ref: "openapi.yaml#/components/responses/ForbiddenForAccess"
+        "404":
+          $ref: "openapi.yaml#/components/responses/NotFound"
+        "409":
+          description: |
+            `vault_key_missing`: the collection has no vault key material yet.
+            `too_many_invites`: the account already has 10 pending invites.
+          content:
+            application/json:
+              schema:
+                $ref: "openapi.yaml#/components/schemas/CodedError"
         "500":
-          $ref: "#/components/responses/HostedServerError"
+          $ref: "#/components/responses/SyncServerError"
+    get:
+      operationId: listInvites
+      tags: [agents]
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      summary: Pending invites, newest first (full sessions only)
+      responses:
+        "200":
+          description: The caller's pending invites
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [invites]
+                properties:
+                  invites:
+                    type: array
+                    items:
+                      $ref: "openapi.yaml#/components/schemas/Invite"
+        "401":
+          $ref: "#/components/responses/SyncUnauthorized"
+        "403":
+          $ref: "openapi.yaml#/components/responses/ForbiddenForAccess"
+        "500":
+          $ref: "#/components/responses/SyncServerError"
+
+  /api/invites/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getInvite
+      tags: [agents]
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      summary: One invite in any status (full sessions only)
+      description: As self-hosted. Another account's invite is `404`.
+      responses:
+        "200":
+          description: The invite
+          content:
+            application/json:
+              schema:
+                $ref: "openapi.yaml#/components/schemas/InviteEnvelope"
+        "401":
+          $ref: "#/components/responses/SyncUnauthorized"
+        "403":
+          $ref: "openapi.yaml#/components/responses/ForbiddenForAccess"
+        "404":
+          $ref: "openapi.yaml#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/SyncServerError"
+    delete:
+      operationId: cancelInvite
+      tags: [agents]
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      summary: Cancel an invite (full sessions only)
+      description: As self-hosted. Another account's invite is `404`.
+      responses:
+        "204":
+          description: Cancelled, or no longer pending
+        "401":
+          $ref: "#/components/responses/SyncUnauthorized"
+        "403":
+          $ref: "openapi.yaml#/components/responses/ForbiddenForAccess"
+        "404":
+          $ref: "openapi.yaml#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/SyncServerError"
+
+  /api/invites/redeem:
+    post:
+      operationId: redeemInvite
+      tags: [agents]
+      security: []
+      summary: Redeem an invite for an agent session
+      description: |
+        As self-hosted (`openapi.yaml`, `redeemInvite`): needs no session,
+        keyed only by the invite token, single use, rate limited to 10
+        attempts per 60 seconds per client address (see `TRUSTED_PROXIES`
+        in `docs/Hosted deployment.md`). The agent session lasts 90 days
+        past its last use, like every hosted session.
+
+        The hosted response adds `storage_refresh_token`, the same kind of
+        token `POST /api/auth/oidc/token` returns: exchange it at
+        `POST /api/storage/token` for the region's access token, an agent's
+        (`blobs.agent`), which uploads for a `write` agent and downloads
+        nothing; downloads take a grant (`createBlobGrant`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, device_name]
+              properties:
+                token:
+                  type: string
+                device_name:
+                  type: string
+                  description: Trimmed; 1 to 100 characters.
+      responses:
+        "200":
+          description: The agent's session, storage refresh token, and what it needs to open the vault
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, user, collection_id, access, sealed_key, storage_refresh_token]
+                additionalProperties: false
+                properties:
+                  token:
+                    type: string
+                    description: Raw session token, used as a bearer token.
+                  user:
+                    $ref: "openapi.yaml#/components/schemas/User"
+                  collection_id:
+                    type: string
+                    format: uuid
+                  access:
+                    $ref: "openapi.yaml#/components/schemas/InviteAccess"
+                  sealed_key:
+                    type: string
+                  storage_refresh_token:
+                    type: string
+                    description: |
+                      The agent session's storage refresh token. It rotates on
+                      every exchange; keep the replacement.
+        "400":
+          description: Invalid JSON, or `device_name` empty or too long
+          content:
+            application/json:
+              schema:
+                $ref: "openapi.yaml#/components/schemas/Error"
+        "404":
+          description: |
+            `invite_invalid`: the token is unknown, used, cancelled or
+            expired. All four get this same answer.
+          content:
+            application/json:
+              schema:
+                $ref: "openapi.yaml#/components/schemas/CodedError"
+        "429":
+          description: Rate limit exceeded. Carries a `Retry-After` header in seconds.
+          headers:
+            Retry-After:
+              required: true
+              schema:
+                type: integer
+                minimum: 1
+          content:
+            application/json:
+              schema:
+                $ref: "openapi.yaml#/components/schemas/Error"
+        "500":
+          $ref: "#/components/responses/SyncServerError"
+
+  /pair/{token}:
+    get:
+      operationId: pairPage
+      tags: [agents]
+      security: []
+      summary: Explain a pairing link to an agent that fetched it
+      description: As self-hosted. Static text; it looks nothing up.
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The explanation
+          content:
+            text/plain:
+              schema:
+                type: string
 
   /api/pairings:
     post:
@@ -1871,6 +2157,110 @@ paths:
         "500":
           $ref: "#/components/responses/SyncServerError"
 
+  /api/collections/{id}/blobs/grant:
+    parameters:
+      - $ref: "#/components/parameters/CollectionId"
+    post:
+      operationId: createBlobGrant
+      tags: [sync, storage]
+      security:
+        - bearerAuth: []
+        - cookieAuth: []
+      summary: Get a token that downloads some of a collection's blobs
+      description: |
+        Returns a 1h token for the user's region's storage service that
+        downloads the requested blobs that belong to this collection, with
+        `GET /blobs/{userId}/{blobId}` or `POST /blobs/batch`, and nothing
+        else: storage answers any other key as absent. `keys` lists those
+        blobs, in request order, without repeats; a key that is malformed,
+        another user's, or not this collection's is left out. Hosted only.
+
+        An agent session's storage access token downloads nothing, so this
+        is how an agent reads its collection's blobs; `read` access is
+        enough, and an agent reaches only its own collection. A full session
+        may use it too.
+
+        The request is refused when its body is not `{"keys": [...]}` with
+        1 to 200 strings of at most 128 characters (`400`, the message
+        naming the problem), when the body is over 64 KiB (`413 request too
+        large`), and when no region has been chosen yet
+        (`409 region_required`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [keys]
+              properties:
+                keys:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  items:
+                    type: string
+      responses:
+        "200":
+          description: The grant
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [access_token, expires_at, keys, region]
+                additionalProperties: false
+                properties:
+                  access_token:
+                    type: string
+                    description: |
+                      Ed25519 JWT for the storage service: `aud` = region id,
+                      `sub` = user id, `scope` = `blobs.agent`, and `blobs`,
+                      the granted keys' hashes.
+                  expires_at:
+                    type: string
+                    format: date-time
+                  keys:
+                    type: array
+                    items:
+                      type: string
+                    description: The requested keys the token downloads, in request order.
+                  region:
+                    type: object
+                    required: [id, endpoint]
+                    additionalProperties: false
+                    properties:
+                      id:
+                        type: string
+                      endpoint:
+                        type: string
+        "400":
+          description: "The body is not a valid `{\"keys\": [...]}`"
+          content:
+            application/json:
+              schema:
+                $ref: "openapi.yaml#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/SyncUnauthorized"
+        "403":
+          $ref: "#/components/responses/PendingDeletion"
+        "409":
+          description: "`region_required`: no region has been chosen yet"
+          content:
+            application/json:
+              schema:
+                $ref: "openapi.yaml#/components/schemas/CodedError"
+        "413":
+          description: The body is over 64 KiB
+          content:
+            application/json:
+              schema:
+                $ref: "openapi.yaml#/components/schemas/Error"
+              example: { error: request too large }
+        "500":
+          $ref: "#/components/responses/SyncServerError"
+
   /api/collections/{id}/objects/{objectId}:
     parameters:
       - $ref: "#/components/parameters/CollectionId"
@@ -2514,6 +2904,7 @@ components:
         | `region_already_chosen` | 409 | The region is fixed |
         | `purge_started` | 409 | The account can no longer be restored |
         | `reauthentication_required` | 403 | Sign in again with `reauthenticate=true` first |
+        | `forbidden_for_access` | 403 | An agent session's access does not reach this operation |
         | `signup_not_allowed` | 403 | `ALLOWED_EMAIL_DOMAINS` does not admit a new account with this email (the sign-in callback's HTML page or app redirect error; never a JSON body) |
         | `not_found` | 404 | No such route, session or pairing |
         | `pairing_already_keyed` | 409 | A key was already posted to this pairing |
@@ -2543,6 +2934,7 @@ components:
         - region_already_chosen
         - purge_started
         - reauthentication_required
+        - forbidden_for_access
         - signup_not_allowed
         - not_found
         - pairing_already_keyed
@@ -2571,7 +2963,7 @@ components:
 
     Capability:
       type: object
-      required: [name, version, auth_mode, signup, billing, mutation_ids, blob_storage]
+      required: [name, version, auth_mode, signup, billing, mutation_ids, pairing, blob_storage]
       additionalProperties: false
       properties:
         name:
@@ -2594,6 +2986,8 @@ components:
             need a subscription (tag `billing`).
         mutation_ids:
           $ref: "openapi.yaml#/components/schemas/Capability/properties/mutation_ids"
+        pairing:
+          $ref: "openapi.yaml#/components/schemas/Capability/properties/pairing"
         blob_storage:
           type: string
           enum: [regional]
@@ -2725,37 +3119,6 @@ components:
               type: integer
               format: int64
               minimum: 0
-
-    Session:
-      type: object
-      required: [id, created_at, last_used_at, expires_at, user_agent, device_name, current]
-      additionalProperties: false
-      properties:
-        id:
-          type: string
-          format: uuid
-        created_at:
-          type: string
-          format: date-time
-        last_used_at:
-          type: string
-          format: date-time
-        expires_at:
-          type: string
-          format: date-time
-          description: 90 days after `last_used_at`
-        user_agent:
-          type: string
-          description: The `User-Agent` that signed in; may be empty
-        device_name:
-          type: string
-          nullable: true
-          description: |
-            The `device_name` the app signed in with; `null` when it gave
-            none (show `user_agent` instead)
-        current:
-          type: boolean
-          description: Whether this is the session making the request
 
     CreateObjectRequest:
       type: object

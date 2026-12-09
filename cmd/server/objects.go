@@ -14,6 +14,7 @@ import (
 	"futo-notes-server/internal/blobs"
 	"futo-notes-server/internal/db"
 	"futo-notes-server/internal/events"
+	"futo-notes-server/internal/httputil"
 	"futo-notes-server/internal/ids"
 	"futo-notes-server/internal/objects"
 	"futo-notes-server/internal/syncapi"
@@ -41,7 +42,7 @@ func (stagedBlobs) ReadCreate(r *http.Request) (syncapi.BlobClaim, error) {
 	if body.SizeBytes == nil || *body.SizeBytes < 0 {
 		return syncapi.BlobClaim{}, errors.New("invalid size_bytes")
 	}
-	return syncapi.ReadyClaim(objects.StagedBlob(*body.BlobKey)), nil
+	return syncapi.ReadyClaim(stagedBlob(r, *body.BlobKey)), nil
 }
 
 // ReadUpdate decodes {"version", "blob_key", "size_bytes"}.
@@ -63,7 +64,7 @@ func (stagedBlobs) ReadUpdate(r *http.Request) (int64, syncapi.BlobClaim, error)
 	if body.SizeBytes == nil || *body.SizeBytes < 0 {
 		return 0, syncapi.BlobClaim{}, errors.New("invalid size_bytes")
 	}
-	return *body.Version, syncapi.ReadyClaim(objects.StagedBlob(*body.BlobKey)), nil
+	return *body.Version, syncapi.ReadyClaim(stagedBlob(r, *body.BlobKey)), nil
 }
 
 func readBlobBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
@@ -105,12 +106,12 @@ func handleCreateBlobObject(database *db.DB, blobStore *blobs.Store, publisher e
 			syncapi.WriteJSON(w, http.StatusCreated, *reservation.Replay)
 			return
 		}
-		key, err := blobs.Stage(r.Context(), database, blobStore, userID, body)
+		key, err := stageBlob(r, database, blobStore, body)
 		if err != nil {
 			syncapi.ServerError(w, r, "staging inline create blob", err)
 			return
 		}
-		response, err := store.CreateReserved(r.Context(), reservation, objects.StagedBlob(key))
+		response, err := store.CreateReserved(r.Context(), reservation, stagedBlob(r, key))
 		if err != nil {
 			syncapi.WriteObjectError(w, r, "creating inline blob object", err)
 			return
@@ -137,13 +138,13 @@ func handleUpdateBlobObject(database *db.DB, blobStore *blobs.Store, publisher e
 			return
 		}
 		userID := syncapi.SessionFrom(r).User.ID
-		key, err := blobs.Stage(r.Context(), database, blobStore, userID, body)
+		key, err := stageBlob(r, database, blobStore, body)
 		if err != nil {
 			syncapi.ServerError(w, r, "staging inline update blob", err)
 			return
 		}
 		m := objects.Mutation{UserID: userID, CollectionID: r.PathValue("id"), ObjectID: r.PathValue("objectId"), MutationID: mID}
-		response, err := store.Update(r.Context(), m, objects.StagedBlob(key), version)
+		response, err := store.Update(r.Context(), m, stagedBlob(r, key), version)
 		if err != nil {
 			syncapi.WriteObjectError(w, r, "updating inline blob object", err)
 			return
@@ -309,7 +310,7 @@ func (b batchApplier) entry(r *http.Request, entry batchEntry) any {
 		if err != nil {
 			result, unexpected := batchFailure(err)
 			if unexpected {
-				hlog.FromRequest(r).Error().Err(err).Str("method", r.Method).Str("path", r.URL.Path).Msg("reserving batch create mutation")
+				hlog.FromRequest(r).Error().Err(err).Str("method", r.Method).Str("path", httputil.LogPath(r)).Msg("reserving batch create mutation")
 			}
 			return result
 		}
@@ -319,21 +320,21 @@ func (b batchApplier) entry(r *http.Request, entry batchEntry) any {
 	} else {
 		m.ObjectID = entry.Identifier
 	}
-	key, err := blobs.Stage(r.Context(), b.database, b.blobs, b.userID, entry.Blob)
+	key, err := stageBlob(r, b.database, b.blobs, entry.Blob)
 	if err != nil {
-		hlog.FromRequest(r).Error().Err(err).Str("method", r.Method).Str("path", r.URL.Path).Msg("staging batch blob")
+		hlog.FromRequest(r).Error().Err(err).Str("method", r.Method).Str("path", httputil.LogPath(r)).Msg("staging batch blob")
 		return batchInternalError
 	}
 	var response objects.MutationResponse
 	if entry.Operation == opCreate {
-		response, err = b.objects.CreateReserved(r.Context(), reservation, objects.StagedBlob(key))
+		response, err = b.objects.CreateReserved(r.Context(), reservation, stagedBlob(r, key))
 	} else {
-		response, err = b.objects.Update(r.Context(), m, objects.StagedBlob(key), int64(entry.Version))
+		response, err = b.objects.Update(r.Context(), m, stagedBlob(r, key), int64(entry.Version))
 	}
 	if err != nil {
 		result, unexpected := batchFailure(err)
 		if unexpected {
-			hlog.FromRequest(r).Error().Err(err).Str("method", r.Method).Str("path", r.URL.Path).Msg("applying batch object mutation")
+			hlog.FromRequest(r).Error().Err(err).Str("method", r.Method).Str("path", httputil.LogPath(r)).Msg("applying batch object mutation")
 		}
 		return result
 	}

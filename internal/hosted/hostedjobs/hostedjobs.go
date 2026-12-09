@@ -27,11 +27,13 @@ import (
 type RecordRun func(ctx context.Context, job string, err error)
 
 // Sessions is the hourly job group: expired sessions (and with them their
-// storage refresh tokens), abandoned logins, and expired pairings, whose
-// sealed vault keys should not outlive their window by long.
+// storage refresh tokens), finished agent invites, abandoned logins, and
+// expired pairings, whose sealed vault keys should not outlive their window
+// by long.
 func Sessions(database *db.DB, accounts *account.Store) []jobs.Job {
 	return []jobs.Job{
 		jobs.SessionReaping(database),
+		jobs.InviteReaping(database),
 		{
 			Name: "oidc logins",
 			Run: func(ctx context.Context) (string, error) {

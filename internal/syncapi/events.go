@@ -9,20 +9,23 @@ import (
 	"github.com/rs/zerolog/hlog"
 
 	"futo-notes-server/internal/events"
+	"futo-notes-server/internal/httputil"
 )
 
 // SyncPingInterval is how often a sync event stream pings.
 const SyncPingInterval = 25 * time.Second
 
 // HandleSyncEvents serves GET /api/sync/events, the server-sent event stream
-// of the caller's collection changes.
+// of changes to the collections the caller's session reaches.
 func HandleSyncEvents(hub *events.Hub) http.HandlerFunc {
 	return handleSyncEvents(hub, SyncPingInterval, nil)
 }
 
 // HandleSyncEventsWhile is HandleSyncEvents pinging every pingInterval, for
-// streams that must end with their session: alive is asked before every
-// ping, and false ends the stream instead.
+// streams that must end with their session: alive is asked once the stream
+// is subscribed, before it is ready (a session ended between authentication
+// and subscription missed the hub's end), and before every ping; false ends
+// the stream instead.
 func HandleSyncEventsWhile(hub *events.Hub, pingInterval time.Duration, alive func(*http.Request) bool) http.HandlerFunc {
 	return handleSyncEvents(hub, pingInterval, alive)
 }
@@ -38,13 +41,16 @@ func handleSyncEvents(hub *events.Hub, pingInterval time.Duration, alive func(*h
 		session := SessionFrom(r)
 		sub := hub.Subscribe(session.User.ID, session.ID)
 		defer hub.Unsubscribe(sub)
+		if alive != nil && !alive(r) {
+			return
+		}
 
 		controller := http.NewResponseController(w)
 		if err := writeEmptyEvent(w, "ready"); err != nil {
 			return
 		}
 		if err := controller.Flush(); err != nil {
-			hlog.FromRequest(r).Error().Err(err).Str("method", r.Method).Str("path", r.URL.Path).Msg("flushing sync events response")
+			hlog.FromRequest(r).Error().Err(err).Str("method", r.Method).Str("path", httputil.LogPath(r)).Msg("flushing sync events response")
 			return
 		}
 
@@ -61,9 +67,12 @@ func handleSyncEvents(hub *events.Hub, pingInterval time.Duration, alive func(*h
 					return
 				}
 				for _, change := range changes {
+					if !session.Reaches(change.CollectionID) {
+						continue
+					}
 					data, err := json.Marshal(change)
 					if err != nil {
-						hlog.FromRequest(r).Error().Err(err).Str("method", r.Method).Str("path", r.URL.Path).Msg("encoding sync event change")
+						hlog.FromRequest(r).Error().Err(err).Str("method", r.Method).Str("path", httputil.LogPath(r)).Msg("encoding sync event change")
 						return
 					}
 					if _, err := fmt.Fprintf(w, "event: change\ndata: %s\n\n", data); err != nil {

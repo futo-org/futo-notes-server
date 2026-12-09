@@ -155,6 +155,25 @@ func TestDroppedEnvWarnings(t *testing.T) {
 	}
 }
 
+func TestTrustedProxies(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("AUTH_MODE", "dev")
+	t.Setenv("TRUSTED_PROXIES", "172.16.0.0/12, ::1")
+	if _, err := Load(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TRUSTED_PROXIES", "true")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "TRUSTED_PROXIES") {
+		t.Fatalf("Load with TRUSTED_PROXIES=true = %v, want an error naming it", err)
+	}
+	t.Setenv("TRUST_PROXY", "true")
+	if !slices.ContainsFunc(DroppedEnvWarnings(), func(warning string) bool {
+		return strings.Contains(warning, "TRUST_PROXY is ignored") && strings.Contains(warning, "TRUSTED_PROXIES")
+	}) {
+		t.Fatal("TRUST_PROXY does not point at TRUSTED_PROXIES")
+	}
+}
+
 func TestUnrecognizedLogLevelWarnsInsteadOfFailing(t *testing.T) {
 	t.Setenv("LOG_LEVEL", "verbose")
 	if !slices.ContainsFunc(DroppedEnvWarnings(), func(warning string) bool {

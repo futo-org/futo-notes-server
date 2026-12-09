@@ -156,11 +156,39 @@ TLS reverse proxy in front of it. Two easy options:
   }
   ```
 
-The login endpoint is rate-limited to 10 attempts per minute per client address.
-Behind a reverse proxy the server sees only the proxy's address, so every client
-shares one bucket; keep that in mind if several devices sign in at once.
+The login and invite-redeem endpoints are rate-limited to 10 attempts per
+minute per client address, and the device list shows the address each device
+and agent connected from. Behind a reverse proxy the server sees only the
+proxy's address, so every client shares one bucket and shows the proxy's
+address, until you tell it which proxies to believe:
 
-## Upgrade
+```bash
+TRUSTED_PROXIES=172.16.0.0/12   # in .env: IP addresses or CIDR ranges, comma-separated
+```
+
+When a request arrives from one of those addresses, the server reads
+`X-Forwarded-For` from the right, skips every address in `TRUSTED_PROXIES`, and
+takes the first one that is not as the client. Entries further left are never
+believed, since anyone can send them. Caddy and nginx append the address they
+received the request from, which is all this needs. Set it to the address the
+server sees your proxy at: `127.0.0.1` for a proxy on the same host running the
+binary; with Docker Compose, the Docker network's range (often
+`172.16.0.0/12`). By default nothing is trusted and the header is ignored, which
+is right when nothing sits in front of the server: a trusted range a client can
+connect from directly lets it choose its own address. `TRUST_PROXY`, the old
+TypeScript server's on/off switch, is ignored with a warning, because believing
+the header from anyone let any client pick its address and dodge the limit.
+
+An agent pairing link (`/pair/<token>#...`) carries a one-time token that
+redeems the invite on its own. The server logs such paths as
+`/pair/[redacted]`; if your reverse proxy keeps access logs, keep `/pair/`
+paths out of them too.
+
+## Updating
+
+Updating keeps your notes: the server applies any database changes it needs
+when it starts. The app shows the server's version under Settings, Sync, so you
+can tell when an update is out.
 
 With Docker Compose, from your install directory:
 
@@ -172,9 +200,14 @@ If you installed by hand and kept the file named
 `docker-compose.production.yml`, add `-f docker-compose.production.yml` to both
 commands.
 
-With a release binary, replace the file and restart the service:
+With a release binary, download the new file for your platform from the
+[package registry](https://gitlab.futo.org/futo-notes/futo-notes-server/-/packages),
+check it against the release's checksums file, replace the old binary with it
+and restart the service. For example, for version `v1.2.3` on 64-bit ARM:
 
 ```bash
+sha256sum --check --ignore-missing futo-notes-server_v1.2.3_checksums.txt
+sudo install -m 755 futo-notes-server_v1.2.3_linux_arm64 /usr/local/bin/futo-notes-server
 sudo systemctl restart futo-notes-server
 ```
 

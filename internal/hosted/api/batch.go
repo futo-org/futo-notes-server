@@ -8,6 +8,7 @@ import (
 
 	"github.com/rs/zerolog/hlog"
 
+	"futo-notes-server/internal/httputil"
 	"futo-notes-server/internal/objects"
 	"futo-notes-server/internal/syncapi"
 )
@@ -82,7 +83,7 @@ func (s *Server) handleBatchObjects(blobs receiptBlobs) http.HandlerFunc {
 			m := objects.Mutation{UserID: userID, CollectionID: collectionID}
 			out, err := runBatchEntry(r, store, blobs, m, entry)
 			if err != nil {
-				hlog.FromRequest(r).Error().Err(err).Int("entry", i).Str("method", r.Method).Str("path", r.URL.Path).
+				hlog.FromRequest(r).Error().Err(err).Int("entry", i).Str("method", r.Method).Str("path", httputil.LogPath(r)).
 					Msg("applying object batch entry")
 				out = syncapi.Outcome{Status: http.StatusInternalServerError, Body: syncapi.ErrorResponse{Error: "internal server error"}}
 			}

@@ -11,8 +11,8 @@ import (
 	"futo-notes-server/internal/db"
 )
 
-// Schedule sets when Run fires its two job groups: hourly session reaping and
-// the slower storage and mutation-result maintenance.
+// Schedule sets when Run fires its two job groups: hourly session and invite
+// reaping and the slower storage and mutation-result maintenance.
 type Schedule struct {
 	InitialDelay        time.Duration
 	SessionInterval     time.Duration
@@ -31,7 +31,18 @@ var DefaultSchedule = Schedule{
 func Run(ctx context.Context, database *db.DB, store *blobs.Store, schedule Schedule, collectGarbage bool) {
 	maintenance := maintenanceJobs(database, store, collectGarbage)
 
-	RunJobs(ctx, schedule, []Job{SessionReaping(database)}, maintenance)
+	RunJobs(ctx, schedule, []Job{SessionReaping(database), InviteReaping(database)}, maintenance)
+}
+
+// InviteReaping is the job that runs ReapInvites, on both servers.
+func InviteReaping(database *db.DB) Job {
+	return Job{
+		Name: "invites",
+		Run: func(ctx context.Context) (string, error) {
+			result, err := ReapInvites(ctx, database)
+			return fmt.Sprintf("reaped %d", result.Reaped), err
+		},
+	}
 }
 
 // SessionReaping is the job that runs ReapSessions.

@@ -2,7 +2,9 @@ package account_test
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -126,7 +128,7 @@ func TestSessionsSlideAndExpire(t *testing.T) {
 	ctx := t.Context()
 	user := newUser(t, database, store)
 
-	token, err := store.CreateSession(ctx, user.ID, "browser/1.0", c.get())
+	token, err := store.CreateSession(ctx, user.ID, account.Device{UserAgent: "browser/1.0"}, c.get())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -463,11 +465,11 @@ func TestRegionIsChosenOnceAndDeletionCanBeRestored(t *testing.T) {
 		}
 	}
 
-	keep, err := store.CreateSession(ctx, user.ID, "keep", c.get())
+	keep, err := store.CreateSession(ctx, user.ID, account.Device{UserAgent: "keep"}, c.get())
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := store.CreateSession(ctx, user.ID, "other", c.get())
+	other, err := store.CreateSession(ctx, user.ID, account.Device{UserAgent: "other"}, c.get())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -537,7 +539,7 @@ func TestScheduleDeletionNeedsARecentSignIn(t *testing.T) {
 	user := newUser(t, database, store)
 
 	signedIn := c.get().Add(-account.ReauthWindow)
-	token, err := store.CreateSession(ctx, user.ID, "browser", signedIn)
+	token, err := store.CreateSession(ctx, user.ID, account.Device{UserAgent: "browser"}, signedIn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -595,5 +597,39 @@ func TestAppSessionsKeepTheSignInTime(t *testing.T) {
 	}
 	if !p.AuthenticatedAt.Equal(signedIn) || store.RecentlyAuthenticated(p) {
 		t.Fatalf("app session signed in at %v, want %v and not recent", p.AuthenticatedAt, signedIn)
+	}
+}
+
+// TestLegacyRefreshTokenThatLooksLikeAnAgentsStillWorks exchanges a device's
+// legacy refresh successor that happens to start with "fna_", stored as every
+// server before agent pairing stores one, by its plain SHA-256: it is found,
+// and its own successor is stored the same way, so a replica of either
+// release finds it.
+func TestLegacyRefreshTokenThatLooksLikeAnAgentsStillWorks(t *testing.T) {
+	database := hostedtest.Postgres(t)
+	store := account.New(database, rotationKey)
+	ctx := t.Context()
+	user := newUser(t, database, store)
+	if err := store.ChooseRegion(ctx, user.ID, "us-east"); err != nil {
+		t.Fatal(err)
+	}
+	session := appSession(t, store, user)
+	plain := func(token string) []byte {
+		sum := sha256.Sum256([]byte(token))
+		return sum[:]
+	}
+	legacy := "fna_" + strings.Repeat("A", 39)
+	if _, err := database.ExecContext(ctx, `INSERT INTO storage_refresh_tokens (token_hash, session_id, created_at)
+		SELECT $1, session_id, now() FROM storage_refresh_tokens WHERE token_hash = $2`, plain(legacy), plain(session.RefreshToken)); err != nil {
+		t.Fatal(err)
+	}
+	exchange, err := store.ExchangeRefreshToken(ctx, legacy)
+	if err != nil {
+		t.Fatalf("exchanging a legacy token that starts with fna_ = %v", err)
+	}
+	var n int
+	if err := database.QueryRowContext(ctx, `SELECT count(*) FROM storage_refresh_tokens WHERE token_hash = $1`,
+		plain(exchange.RefreshToken)).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("its successor %q under its plain SHA-256: %d rows, %v", exchange.RefreshToken, n, err)
 	}
 }

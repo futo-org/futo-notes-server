@@ -139,6 +139,85 @@ func TestMintReadAccessVerifiesWithoutWrite(t *testing.T) {
 	}
 }
 
+// TestAgentTokensReadOnlyWhatTheyGrant mints an agent's access token and a
+// download grant: both carry the blobs.agent scope an older storage service
+// refuses, the access token reads nothing, and the grant reads exactly its
+// keys and expires in an hour.
+func TestAgentTokensReadOnlyWhatTheyGrant(t *testing.T) {
+	key := mustKey(t, "api-1")
+	minter := NewMinter(key, fixedClock(testNow))
+	verifier := mustVerifier(t, mustKeySet(t, key), testNow.Add(time.Minute))
+	granted, other := testUser+"/"+testBlob, testUser+"/0190f5c8-0000-7000-8000-000000000002"
+
+	for _, upload := range []bool{true, false} {
+		token, exp, err := minter.MintAgentAccess(testRegion, testUser, upload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var claims scopedClaims
+		if _, _, err := jwt.NewParser().ParseUnverified(token, &claims); err != nil || claims.Scope != "blobs.agent" {
+			t.Errorf("scope %q (%v), want blobs.agent", claims.Scope, err)
+		}
+		got, err := verifier.VerifyAccess(token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.UserID != testUser || got.Write != upload || got.Reads(granted) || !exp.Equal(testNow.Add(accessTokenTTL)) {
+			t.Errorf("agent access (upload %v) = %+v, expires %v", upload, got, exp)
+		}
+	}
+
+	token, exp, err := minter.MintBlobGrant(testRegion, testUser, []string{granted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := verifier.VerifyAccess(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Write || !got.Reads(granted) || got.Reads(other) || !exp.Equal(testNow.Add(blobGrantTTL)) {
+		t.Errorf("grant = %+v reads granted %v, other %v, expires %v", got, got.Reads(granted), got.Reads(other), exp)
+	}
+	// An account's token reads every key.
+	if full, _, err := minter.MintAccess(testRegion, testUser); err != nil {
+		t.Fatal(err)
+	} else if got, err := verifier.VerifyAccess(full); err != nil || !got.Reads(other) {
+		t.Errorf("an account's token reads %v (%v)", got.Reads(other), err)
+	}
+
+	tooMany := make([]string, MaxGrantedBlobs+1)
+	for i := range tooMany {
+		tooMany[i] = granted
+	}
+	for _, keys := range [][]string{tooMany, {otherUser + "/" + testBlob}, {"not a key"}} {
+		if _, _, err := minter.MintBlobGrant(testRegion, testUser, keys); err == nil {
+			t.Errorf("granted %d keys starting %q", len(keys), keys[0])
+		}
+	}
+
+	forged := func(scope, blobs string, upload bool) jwt.MapClaims {
+		claims := accessClaims()
+		claims["scope"] = scope
+		if blobs != "" {
+			claims["blobs"] = blobs
+		}
+		if upload {
+			claims["upload"] = true
+		}
+		return claims
+	}
+	for name, claims := range map[string]jwt.MapClaims{
+		"blobs not base64url":      forged(scopeBlobsAgent, "!!", false),
+		"blobs not whole hashes":   forged(scopeBlobsAgent, "AAAA", false),
+		"account token with blobs": forged(scopeBlobsRead, "AAAAAAAAAAA", false),
+		"account token uploading":  forged(scopeBlobsRead, "", true),
+	} {
+		if _, err := verifier.VerifyAccess(forge(t, signingMethod, key.key, key.kid, claims)); !errors.Is(err, ErrInvalidToken) {
+			t.Errorf("%s: got %v, want ErrInvalidToken", name, err)
+		}
+	}
+}
+
 func TestMintAdminVerifies(t *testing.T) {
 	key := mustKey(t, "api-1")
 	token, err := NewMinter(key, fixedClock(testNow)).MintAdmin(testRegion)

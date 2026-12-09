@@ -3,11 +3,13 @@ package db_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"futo-notes-server/internal/auth"
 	"futo-notes-server/internal/blobs"
@@ -15,6 +17,7 @@ import (
 	"futo-notes-server/internal/db"
 	"futo-notes-server/internal/dbtest"
 	"futo-notes-server/internal/events"
+	"futo-notes-server/internal/invites"
 	"futo-notes-server/internal/jobs"
 	"futo-notes-server/internal/objects"
 	"uuid"
@@ -48,6 +51,15 @@ func TestMigratePostgresToSQLitePreservesApplicationState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	inviteToken := base64.RawURLEncoding.EncodeToString([]byte(strings.Repeat("t", 16) + runID[:16]))
+	invite, err := invites.Create(ctx, source, user.ID, collection.ID, inviteToken, auth.AccessRead, "sealed-vault-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	redeemed, err := invites.Redeem(ctx, source, inviteToken, invites.Device{Name: "Migration agent", IP: "192.0.2.7", UserAgent: "migration-test"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	store := &blobs.Store{Dir: filepath.Join(t.TempDir(), "blobs")}
 	blobKey, err := blobs.Stage(ctx, source, store, user.ID, []byte("migration encrypted payload"))
 	if err != nil {
@@ -78,6 +90,17 @@ func TestMigratePostgresToSQLitePreservesApplicationState(t *testing.T) {
 	defer target.Close()
 	if session, err := auth.ValidateSession(ctx, target, token); err != nil || session.User.ID != user.ID {
 		t.Fatalf("ValidateSession() = %#v, %v", session, err)
+	}
+	if session, err := auth.ValidateSession(ctx, target, redeemed.Token); err != nil || session.Kind != auth.KindAgent || session.Access != auth.AccessRead {
+		t.Fatalf("agent ValidateSession() = %#v, %v", session, err)
+	}
+	copiedInvite, err := invites.Get(ctx, target, user.ID, invite.ID)
+	if err != nil || copiedInvite.Status(time.Now()) != invites.StatusUsed || copiedInvite.SessionID == nil {
+		t.Fatalf("copied invite = %#v, %v", copiedInvite, err)
+	}
+	agent, err := auth.GetSession(ctx, target, user.ID, *copiedInvite.SessionID)
+	if err != nil || agent.DeviceName == nil || *agent.DeviceName != "Migration agent" || agent.IP == nil || *agent.IP != "192.0.2.7" || agent.UserAgent != "migration-test" {
+		t.Fatalf("copied agent session = %#v, %v", agent, err)
 	}
 	key, claimed, err := (collections.Keys{DB: target}).Get(ctx, user.ID, collection.ID)
 	if err != nil || !claimed {

@@ -15,6 +15,7 @@ The server is a **generic E2EE sync backend**: it stores opaque encrypted blobs 
 - [Objects](#objects)
 - [Blobs](#blobs)
 - [Real-time updates (SSE)](#real-time-updates-sse)
+- [Agent pairing and sessions](#agent-pairing-and-sessions) — invites, the device list, access levels
 - [End-to-end recipe](#end-to-end-recipe)
 
 ---
@@ -32,16 +33,17 @@ Some errors also carry a stable machine-readable `code`:
 |--------|---------|
 | `400` | Invalid JSON or failed validation |
 | `401` | Missing or invalid session |
+| `403` | `forbidden_for_access`: an agent session's access does not reach this route (see [Access levels](#access-levels)) |
 | `404` | Not found, or not owned by you (we return 404 rather than 403 to avoid leaking existence) |
 | `409` | Version conflict, Mutation ID intent mismatch, direct deletion of an in-use blob, or a `blob_key` that isn't currently staged |
 | `413` | Blob upload body exceeds the server's size limit (default 100 MiB) |
 
-**Auth.** Every `/api/*` route except the login endpoints requires a session. Present it either way:
+**Auth.** Every `/api/*` route except the login endpoints and `POST /api/invites/redeem` requires a session. Present it either way:
 
 - **Cookie** — login sets an `httpOnly` `session` cookie (also `Secure` by default in password mode; set `COOKIE_SECURE=false` for plain-HTTP deployments). Browsers send it automatically.
 - **Bearer token** — login also returns the raw token in the body; send `Authorization: Bearer <token>`. Use this for non-browser clients.
 
-Sessions expire 7 days after issuance; authenticated activity does not extend that fixed lifetime. If a supplied cookie or bearer token has expired or is otherwise invalid, the server returns `401`, a `WWW-Authenticate: Bearer … error="invalid_token"` challenge, and `{ "error": "session expired or invalid", "code": "invalid_session" }`. A client that securely retained its login material should log in again, receive a new session token, retry the request once, and preserve its local sync cursor/object map; session expiry is not a vault reset.
+Login sessions expire 7 days after issuance; authenticated activity does not extend that fixed lifetime. [Agent sessions](#agent-pairing-and-sessions) expire 90 days after they were last used. If a supplied cookie or bearer token has expired or is otherwise invalid, the server returns `401`, a `WWW-Authenticate: Bearer … error="invalid_token"` challenge, and `{ "error": "session expired or invalid", "code": "invalid_session" }`. A client that securely retained its login material should log in again, receive a new session token, retry the request once, and preserve its local sync cursor/object map; session expiry is not a vault reset.
 
 **Value encoding — read this.** Postgres `bigint` columns come back as **strings** in responses: `version`, `change_seq`, `size_bytes`, `current_version`. Scalars the server computes come back as **numbers**: `collectionVersion`, `currentVersion`, `nextCursor`. Requests run the other way round — you *send* `version` and `size_bytes` as JSON numbers (`3`). Parse defensively, and see [the object shape](#objects) for the field-by-field breakdown and the string-vs-number comparison trap this sets up.
 
@@ -66,7 +68,8 @@ GET $BASE/
     "required": false,
     "retention_days": 30,
     "successful_create_outcomes": "durable"
-  }
+  },
+  "pairing": { "version": 1 }
 }
 ```
 
@@ -76,6 +79,11 @@ GET $BASE/
   optional for backward compatibility. Successful create outcomes remain
   available for the collection lifetime; other recorded outcomes are retained for
   30 days.
+- `pairing` is present where [agent pairing](#agent-pairing-and-sessions) is
+  served: the self-hosted server and the hosted service. Treat pairing as
+  supported iff `pairing.version == 1`.
+- `version` is the server's release, which apps show so a person knows whether
+  to update.
 
 Health check (no auth):
 ```
@@ -95,12 +103,17 @@ Single-user self-hosted deployments. There is one user; the admin password is co
 POST $BASE/api/auth/password/login
 Content-Type: application/json
 
-{ "password": "..." }
+{ "password": "...", "device_name": "Pixel 9", "device_id": "..." }   // device_name and device_id optional
 ```
 ```json
 { "user": { "id": "...", "email": "local@futo-notes.local", "name": "FUTO Notes" }, "token": "<raw-session-token>" }
 ```
 - `400` if `password` is missing, `401` if it's wrong.
+- `device_name` (trimmed, at most 100 characters) labels the session in the
+  [device list](#sessions). `device_id` (at most 100 characters) is a stable id
+  for the device: logging in with one signs out the user's other device
+  sessions with the same id, so each device holds one session. Longer values
+  are a `400`. Apps that send neither still work.
 
 ### Dev mode (`auth_mode: "dev"`)
 
@@ -112,7 +125,8 @@ Content-Type: application/json
 
 { "email": "alice@example.com", "name": "Alice" }   // name optional; defaults to the email's local part
 ```
-Same response shape as password login. `400` if `email` is missing.
+Same response shape as password login, and the same optional `device_name` and
+`device_id`. `400` if `email` is missing.
 
 ### Session endpoints (both modes)
 
@@ -507,6 +521,174 @@ If you follow (1) and (2), you cannot fall permanently behind regardless of what
 ### Browser caveat
 
 Native `EventSource` cannot set an `Authorization` header — it can only send the `session` cookie. The server's CORS is currently configured for `*` origins **without** credentials, so a cross-origin browser `EventSource` won't send the cookie and will fail to authenticate. Same-origin browser apps and any non-browser client (which can set `Authorization: Bearer`, or use a streaming `fetch`) are unaffected. If you need cross-origin browser SSE, that needs a credentialed-CORS change server-side first.
+
+---
+
+## Agent pairing and sessions
+
+A person connects a device or coding agent to their vault without giving it the
+password: an app that is signed in creates a one-time **invite**, and the agent
+**redeems** it for a session of its own. Creating the invite is the approval;
+the app need not be open when the agent connects. The self-hosted server and
+the hosted service serve these routes with one implementation, so their bodies
+are the same; on the hosted service the redeem response also carries
+`storage_refresh_token` (see below), and the rest of its differences are in
+`docs/openapi-hosted.yaml`.
+
+The invite link is `{base_url}/pair/{token}#{secret}`. The app makes `token`
+and `secret` (each 32 random bytes, base64url without padding: 43 characters)
+and sends the server only `token` and `sealed_key`, the vault key sealed with a
+key derived from `secret`. The part after `#` never reaches the server, so the
+server cannot open the vault key it stores.
+
+### Invites
+
+```
+POST $BASE/api/invites
+{ "collection_id": "<uuid>", "token": "<43 chars>", "access": "read" | "write", "sealed_key": "<at most 1024 chars>" }
+→ 201 { "invite": Invite }
+```
+- The server stores only SHA-256(`token`). The invite is for `collection_id`,
+  the caller's vault collection, which must already hold vault key material
+  (`PUT /api/collections/:id/key`); creating an invite never creates a
+  collection. It expires 30 minutes after it is made.
+- `400` for a missing `collection_id`, a token that is not 43 base64url
+  characters, an `access` other than `read` or `write`, or a missing or
+  over-long `sealed_key`.
+- `404` when `collection_id` is not one of the caller's collections.
+- `409 { "code": "vault_key_missing" }` before the collection has key
+  material; `409 { "code": "too_many_invites" }` when the user already has 10
+  pending invites.
+
+```
+GET    $BASE/api/invites       → 200 { "invites": [Invite] }   // pending only, newest first
+GET    $BASE/api/invites/:id   → 200 { "invite": Invite }      // any status; 404 if not yours
+DELETE $BASE/api/invites/:id   → 204                           // cancels a pending invite; 204 too if it is already used, cancelled or expired; 404 if not yours
+```
+
+```json
+{
+  "id": "...",
+  "access": "write",
+  "created_at": "2026-11-19T17:00:00.123Z",
+  "expires_at": "2026-11-19T17:30:00.123Z",
+  "status": "pending",          // pending | used | cancelled | expired
+  "used_at": null,
+  "session": null               // the Session the invite created, while it still exists
+}
+```
+
+An app shows the invite and polls `GET /api/invites/:id` until it is `used`
+(then `session` says who connected, from where) or `expired`.
+
+### Redeeming
+
+```
+POST $BASE/api/invites/redeem          (no session needed)
+{ "token": "<43 chars>", "device_name": "Claude Code on build-box" }
+```
+```json
+{
+  "token": "<raw-session-token>",
+  "user": { "id": "...", "email": "...", "name": "..." },
+  "collection_id": "...",
+  "access": "write",
+  "sealed_key": "..."
+}
+```
+- An invite works once: of several concurrent redeems of one token, exactly
+  one succeeds. The new session is an `agent` session with the invite's access,
+  bound to the invite's collection, the given name, and the client's address: the connection's peer, or, behind
+  a proxy listed in `TRUSTED_PROXIES`, the client it forwarded for. It lasts 90
+  days after its last use.
+- `device_name` is trimmed and must be 1–100 characters, else `400`.
+- A token that is unknown, used, cancelled or expired gets the same
+  `404 { "code": "invite_invalid", "error": "invite is not valid" }`.
+- Redeem is rate-limited to 10 attempts per minute per client address, like
+  login (`429` with `Retry-After`).
+- The agent unseals `sealed_key` with the secret from the link and syncs with
+  the token as any client does.
+- On the hosted service, whose blobs live in regional storage, the response
+  also carries `"storage_refresh_token"`: the agent exchanges it at `POST
+  /api/storage/token` for its region's storage access token, as an app does
+  after signing in, and downloads blobs with grants (see the end of this
+  section).
+  Self-hosted responses have no such field.
+
+An agent that fetches the link itself gets `GET $BASE/pair/:token`: a short
+plain-text page saying what the link is and how to use it with the
+`futo-notes` command-line client. The page is the same for every token.
+
+### Sessions
+
+```
+GET    $BASE/api/sessions       → 200 { "sessions": [Session] }   // live sessions, most recently used first
+DELETE $BASE/api/sessions/:id   → 204                             // 404 if not yours
+```
+```json
+{
+  "id": "...",
+  "kind": "agent",              // device (a login) | agent (a redeemed invite)
+  "access": "write",            // full | read | write
+  "device_name": "Claude Code on build-box",
+  "created_at": "...",
+  "last_used_at": "...",
+  "expires_at": "...",
+  "ip": "192.168.1.20",
+  "user_agent": "...",
+  "current": false              // true for the session making this request
+}
+```
+- `last_used_at` is recorded at most once an hour, so it is accurate to the
+  hour. Each recorded use of an agent session moves its `expires_at` to 90 days
+  later; login sessions keep their fixed 7 days.
+- Deleting a session signs it out at once: its token gets `401
+  invalid_session` and any `/api/sync/events` stream it holds ends; on the
+  hosted service its storage refresh token stops working too. Apps offer this
+  for agents. A password-mode device whose session is deleted signs back in on
+  its own.
+- On the hosted service sessions slide: each use moves `expires_at` to 90 days
+  later for devices and agents alike, and `last_used_at` is accurate to ten
+  minutes. Its device list is this list.
+
+### Access levels
+
+A login session has `full` access. An agent session has the `read` or `write`
+access its invite granted, and a route it cannot use answers `403 { "code":
+"forbidden_for_access", "error": "this session can't do that" }`.
+
+| Access | Routes |
+|---|---|
+| `read` | `GET /api/auth`, `POST /api/auth/logout`, `GET /api/collections`, `GET /api/collections/:id`, `GET /api/collections/:id/key`, `GET /api/collections/:id/objects`, `GET /api/collections/:id/objects/:oid`, `GET /api/collections/:id/create-mutations/:mutationId`, `POST /api/blobs/batch`, `GET /api/blobs/:userId/:blobId`, `GET /api/sync/events` |
+| `write` | everything `read` can, plus `POST /api/collections`, `POST`/`PUT`/`DELETE` objects, `POST`/`PUT` blob-objects and `POST .../blob-objects/batch`, `POST /api/blobs`, `DELETE /api/blobs/:userId/:blobId` |
+| `full` only | `PUT /api/collections/:id/key`, `DELETE /api/collections/:id`, every `/api/invites` and `/api/sessions` route, and any route not listed above |
+
+An agent session reaches only the collection its invite named, on an account
+that has several too. `GET /api/collections` lists only that one, `POST
+/api/collections` returns it (`200`) and never creates another, and any
+`/api/collections/:id...` route naming another collection answers `403
+forbidden_for_access`. Its `/api/sync/events` stream carries only that
+collection's changes, and the blob reads treat a blob of another collection as
+absent (`404`, or a `missing` frame in a batch). A blob an agent stages with
+`POST /api/blobs` is staged for its collection: an agent claims only such a
+blob of its own collection (any other answers `409 blob is not staged`) and
+deletes only those (any other key, untracked files included, answers `404`),
+while a full session still claims and deletes any of the account's staged
+blobs. Deleting the collection signs
+the agent out: its token gets `401 invalid_session` and its stream ends, so a
+vault deleted and created again needs a new invite.
+
+The hosted service has no blob routes; there `write` also reaches `POST
+/api/collections/:id/objects/batch`, and the hosted-only account, region,
+billing and pairing-relay routes are `full` only, while any agent may call
+`POST /api/collections/:id/blobs/grant` on its own collection. The storage
+service knows accounts, not collections, so an agent's storage access token
+(scope `blobs.agent`) downloads nothing: it uploads, for a `write` agent of an
+account that may write, and that is all. To download, the agent sends that
+route up to 200 blob keys, `{"keys": [...]}`, and gets back a 1h storage token
+that downloads only the ones that belong to the collection, listed in `keys`;
+storage answers any other key as absent. See `createBlobGrant` in
+`docs/openapi-hosted.yaml`.
 
 ---
 

@@ -212,6 +212,12 @@ func TestRoutingPinned(t *testing.T) {
 		{path: "/api/blobs/batch", methods: []string{http.MethodPost}},
 		{path: "/api/blobs/" + user.ID + "/" + blobID, methods: []string{http.MethodGet, http.MethodDelete}, getStatus: http.StatusOK},
 		{path: "/api/sync/events", methods: []string{http.MethodGet}, getStatus: http.StatusOK},
+		{path: "/api/invites", methods: []string{http.MethodGet, http.MethodPost}, getStatus: http.StatusOK},
+		{path: "/api/invites/" + objectID, methods: []string{http.MethodGet, http.MethodDelete}, getStatus: http.StatusNotFound},
+		// GET and DELETE here reach the {id} routes with id "redeem".
+		{path: "/api/invites/redeem", methods: []string{http.MethodPost, http.MethodGet, http.MethodDelete}, getStatus: http.StatusNotFound},
+		{path: "/api/sessions", methods: []string{http.MethodGet}, getStatus: http.StatusOK},
+		{path: "/api/sessions/" + objectID, methods: []string{http.MethodDelete}},
 	}
 
 	type credentials struct {
@@ -280,7 +286,7 @@ func TestRoutingPinned(t *testing.T) {
 				header: textHeader("application/json"),
 				body: `{"name":"futo-notes","version":"0.1.0","auth_mode":"` + mode.name +
 					`","signup":"closed","billing":false,"mutation_ids":{"supported":true,"required":false,` +
-					`"retention_days":30,"successful_create_outcomes":"durable"}}` + "\n",
+					`"retention_days":30,"successful_create_outcomes":"durable"},"pairing":{"version":1}}` + "\n",
 			}
 			health := routingResponse{
 				status: http.StatusOK,

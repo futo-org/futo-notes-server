@@ -39,6 +39,9 @@ const (
 	// codeReauthenticationRequired asks the client to sign in again with
 	// reauthenticate=true before deleting the account.
 	codeReauthenticationRequired = "reauthentication_required"
+	// codeForbiddenForAccess refuses an agent session a route its access
+	// does not reach, in either shape.
+	codeForbiddenForAccess = "forbidden_for_access"
 	// codeSubscriptionRequired answers a write from an account without a
 	// subscription, in the sync shape.
 	codeSubscriptionRequired = "subscription_required"

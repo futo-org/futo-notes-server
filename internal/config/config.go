@@ -11,6 +11,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"futo-notes-server/internal/clientip"
 	"futo-notes-server/internal/db"
 )
 
@@ -45,6 +46,9 @@ type Config struct {
 	DBPoolIdleTimeout  time.Duration // DB_POOL_IDLE_TIMEOUT_MS, Postgres only
 	LogLevel           zerolog.Level // LOG_LEVEL, a zerolog level name; info by default
 	LogPretty          bool          // human-readable console logs (LOG_FORMAT=pretty, the default) instead of JSON
+	// TrustedProxies are the reverse proxies whose X-Forwarded-For is
+	// believed (TRUSTED_PROXIES); none by default.
+	TrustedProxies clientip.Proxies
 }
 
 // Load reads the server configuration, applying .env values that the
@@ -88,6 +92,9 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("LOG_FORMAT must be json or pretty, got %q", format)
 	}
 	if cfg.Port, err = getInt("PORT", 3005); err != nil {
+		return Config{}, err
+	}
+	if cfg.TrustedProxies, err = clientip.ParseProxies(os.Getenv("TRUSTED_PROXIES")); err != nil {
 		return Config{}, err
 	}
 	if dialect, parseErr := db.ParseDialect(cfg.DatabaseURL); parseErr == nil && dialect.Engine() == db.Postgres {
@@ -135,7 +142,7 @@ func DroppedEnvWarnings() []string {
 		{"DB_SSL_INSECURE", "configure pgx TLS with sslmode in DATABASE_URL"},
 		{"MAX_BATCH_BYTES", "the batch limit is fixed at 32 MiB"},
 		{"MAX_BLOB_BYTES", "the upload limit is fixed at 100 MiB"},
-		{"TRUST_PROXY", "forwarded client addresses are not trusted; rate limiting uses the direct peer"},
+		{"TRUST_PROXY", "set TRUSTED_PROXIES to your reverse proxy's address or CIDR range instead"},
 	}
 
 	warnings := make([]string, 0, len(replacements)+1)

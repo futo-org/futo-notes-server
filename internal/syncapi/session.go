@@ -2,6 +2,7 @@ package syncapi
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"strings"
 
@@ -38,6 +39,17 @@ func WithSession(ctx context.Context, session *auth.Session) context.Context {
 // Only call it from handlers mounted behind that middleware.
 func SessionFrom(r *http.Request) *auth.Session {
 	return r.Context().Value(sessionCtxKey{}).(*auth.Session)
+}
+
+// RemoteIP returns the request's client address, without its port: the
+// connection's peer, or the client a trusted proxy forwarded for once
+// clientip.Proxies.Middleware has rewritten RemoteAddr.
+func RemoteIP(r *http.Request) string {
+	ip, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return ip
 }
 
 // bearerToken extracts the token from an Authorization header, or returns ""

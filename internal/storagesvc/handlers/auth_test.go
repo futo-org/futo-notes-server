@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -180,5 +181,67 @@ func TestReadOnlyAccessReadsButCannotUpload(t *testing.T) {
 	batch := e.call(endpoint{http.MethodPost, "/blobs/batch", `{"keys":["` + stored.Key + `"]}`, ""}, readOnly)
 	if batch.status != http.StatusOK {
 		t.Fatalf("POST /blobs/batch with a read-only token = %d %s", batch.status, batch.body)
+	}
+}
+
+// TestAgentTokenReadsOnlyWhatItGrants checks an agent's blobs.agent tokens:
+// one without grants downloads nothing, a grant downloads only its keys, by
+// GET and by batch, and only a token minted to upload may upload.
+func TestAgentTokenReadsOnlyWhatItGrants(t *testing.T) {
+	e := newEnv(t)
+	var granted, other UploadResponse
+	e.upload(e.access(userA), []byte("granted")).json(t, &granted)
+	e.upload(e.access(userA), []byte("other")).json(t, &other)
+	mint := func(token string, _ time.Time, err error) string {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return "Bearer " + token
+	}
+	uploader := mint(e.minter.MintAgentAccess(testRegion, userA, true))
+	reader := mint(e.minter.MintAgentAccess(testRegion, userA, false))
+	grant := mint(e.minter.MintBlobGrant(testRegion, userA, []string{granted.Key}))
+
+	get := func(token, key string) int {
+		return e.call(endpoint{http.MethodGet, "/blobs/" + key, "", ""}, token).status
+	}
+	statuses := func(token string) []blobframe.Status {
+		resp := e.call(endpoint{http.MethodPost, "/blobs/batch", `{"keys":["` + other.Key + `","` + granted.Key + `"]}`, ""}, token)
+		if resp.status != http.StatusOK {
+			t.Fatalf("batch = %d %s", resp.status, resp.body)
+		}
+		var got []blobframe.Status
+		for _, frame := range decodeFrames(t, resp.body) {
+			got = append(got, frame.Status)
+		}
+		return got
+	}
+	for _, token := range []string{uploader, reader} {
+		if status := get(token, granted.Key); status != http.StatusNotFound {
+			t.Errorf("an agent's ungranted token downloads: %d", status)
+		}
+		if got := statuses(token); !slices.Equal(got, []blobframe.Status{blobframe.Missing, blobframe.Missing}) {
+			t.Errorf("an agent's ungranted token batch-downloads %v", got)
+		}
+	}
+	if status := get(grant, granted.Key); status != http.StatusOK {
+		t.Errorf("a grant does not download its key: %d", status)
+	}
+	if status := get(grant, other.Key); status != http.StatusNotFound {
+		t.Errorf("a grant downloads another key: %d", status)
+	}
+	if got := statuses(grant); !slices.Equal(got, []blobframe.Status{blobframe.Missing, blobframe.OK}) {
+		t.Errorf("a grant batch-downloads %v, want missing then OK", got)
+	}
+
+	for _, token := range []string{reader, grant} {
+		resp := e.call(endpoint{http.MethodPost, "/blobs", "x", ""}, token)
+		if resp.status != http.StatusForbidden || resp.errorCode(t) != "write_not_allowed" {
+			t.Errorf("upload without the upload claim = %d %s", resp.status, resp.body)
+		}
+	}
+	if resp := e.call(endpoint{http.MethodPost, "/blobs", "x", ""}, uploader); resp.status != http.StatusCreated {
+		t.Errorf("an agent's upload token = %d %s", resp.status, resp.body)
 	}
 }

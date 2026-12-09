@@ -195,10 +195,9 @@ type dashboardView struct {
 }
 
 type dashboardDevice struct {
-	account.DeviceSession
-	// Label is what the device is called on the page.
-	Label   string
-	Current bool
+	auth.SessionInfo
+	// Label is what the device or agent is called on the page.
+	Label string
 }
 
 // dashboardAction is a state-changing dashboard route and the JSON API
@@ -316,6 +315,12 @@ func (s *Server) dashboardSession(next http.Handler) http.Handler {
 		}
 		if err != nil {
 			dashboardServerError(w, r, "validating session", err)
+			return
+		}
+		// A paired agent's token never opens the dashboard, which manages
+		// the account; only a sign-in's full session does.
+		if !principal.Session.Access.Permits(auth.AccessFull) {
+			renderDashboardError(w, r, http.StatusForbidden, "This session can't open the dashboard. Sign in instead.")
 			return
 		}
 		if principal.Slid {
@@ -623,15 +628,18 @@ func (s *Server) handleDashboardChooseRegion(w http.ResponseWriter, r *http.Requ
 
 func (s *Server) devicesView(r *http.Request) (dashboardView, error) {
 	p := principalFrom(r)
-	sessions, err := s.accounts.Sessions(r.Context(), p.Session.User.ID)
+	sessions, err := auth.ListSessions(r.Context(), s.database, p.Session.User.ID)
 	if err != nil {
 		return dashboardView{}, err
 	}
 	v := view(r, "devices")
 	for _, d := range sessions {
-		v.Devices = append(v.Devices, dashboardDevice{
-			DeviceSession: d, Label: deviceLabel(d.DeviceName, d.UserAgent), Current: d.ID == p.Session.ID,
-		})
+		d.Current = d.ID == p.Session.ID
+		name := ""
+		if d.DeviceName != nil {
+			name = *d.DeviceName
+		}
+		v.Devices = append(v.Devices, dashboardDevice{SessionInfo: d, Label: deviceLabel(name, d.UserAgent)})
 	}
 	return v, nil
 }
@@ -652,12 +660,12 @@ func (s *Server) handleDashboardDevices(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleDashboardRevoke(w http.ResponseWriter, r *http.Request) {
 	p := principalFrom(r)
 	id := chi.URLParam(r, "id")
-	if id == p.Session.ID {
+	if strings.EqualFold(id, p.Session.ID) {
 		renderDashboardError(w, r, http.StatusBadRequest, "This is the device you are using. Use Sign out instead.")
 		return
 	}
-	err := s.accounts.RevokeSession(r.Context(), p.Session.User.ID, id)
-	if errors.Is(err, account.ErrNotFound) {
+	err := auth.DeleteUserSession(r.Context(), s.database, p.Session.User.ID, id)
+	if errors.Is(err, auth.ErrNoSession) {
 		renderDashboardError(w, r, http.StatusNotFound, "That device is already signed out.")
 		return
 	}

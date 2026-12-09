@@ -75,14 +75,39 @@
       <button data-get="/api/regions">Regions</button>
       <button data-get="/api/auth">Current user</button>
       <button data-get="/api/account">Account</button>
-      <button data-get="/api/sessions">Devices</button>
+      <button data-get="/api/sessions">Devices and agents</button>
     </div>
     <div class="row">
       <select id="region"></select><button id="choose-region">Choose region</button>
       <button id="delete-account">Delete account</button>
       <button id="restore-account">Restore account</button>
     </div>
-    <div class="row"><input id="session-id" placeholder="session id"><button id="revoke">Revoke device</button></div>
+    <div class="row"><input id="session-id" placeholder="session id"><button id="revoke">Revoke device or agent</button></div>
+  </section>
+  <section class="card">
+    <h2>Agent invites</h2>
+    <p class="muted">An invite pairs an agent with this account's vault, with read or write access. Create one here, then redeem its
+      token: <b>Redeem as this tab</b> makes this tab the agent (its token and storage refresh token replace the signed-in ones, the
+      tab stops sending the dashboard's cookie and the cached storage token is dropped), so the
+      buttons above show what an agent may do. Account, billing and the other account routes answer 403 forbidden_for_access; a
+      read agent's storage token is read-only. The invite is for the collection in Objects below, whose key (Vault key) must be set.
+      The sealed key is opaque to the server, so any string stands in for it.</p>
+    <div class="row">
+      <select id="invite-access"><option>read</option><option selected>write</option></select>
+      <button id="invite-create">Create invite</button>
+      <button data-get="/api/invites">Pending invites</button>
+    </div>
+    <div class="row">
+      <input id="invite-id" placeholder="invite id">
+      <button id="invite-get">Get invite</button>
+      <button id="invite-cancel">Cancel invite</button>
+    </div>
+    <div class="row">
+      <input id="invite-token" placeholder="invite token">
+      <input id="invite-name" placeholder="agent name" value="Dev agent">
+      <button id="invite-redeem">Redeem as this tab</button>
+      <a href="#" id="invite-page">Pairing page</a>
+    </div>
   </section>
   <section class="card">
     <h2>Storage</h2>
@@ -245,13 +270,38 @@ const show = (status, body) => {
   $("out").className = status >= 200 && status < 300 ? "ok" : "err";
   $("out").textContent = status + "\n" + (typeof body === "string" ? body : JSON.stringify(body, null, 2));
 };
-async function call(method, path, body) {
-  const headers = {};
+// asTab is the identity this tab's requests carry: its bearer token, without
+// the dashboard's session cookie, which the API would read first.
+function asTab(headers) {
   const token = store.getItem("token");
   if (token) headers.Authorization = "Bearer " + token;
+  return { headers, credentials: token ? "omit" : "same-origin" };
+}
+// identity counts this tab's identity changes. An answer to a request sent
+// under an earlier identity is dropped: never shown, never cached.
+let identity = 0;
+// forgetIdentity ends the tab's current identity: answers still in flight for
+// it are dropped, and output showing its credentials is cleared.
+function forgetIdentity() {
+  identity++;
+  $("batch-curl").textContent = "";
+  $("batch-file").hidden = true;
+}
+// signInAs makes this tab token's holder; the storage grant cached for the
+// previous identity goes with it.
+function signInAs(token, refresh) {
+  forgetIdentity();
+  store.setItem("token", token);
+  store.setItem("refresh", refresh);
+  for (const key of ["refresh-prev", "access", "endpoint"]) store.removeItem(key);
+}
+async function call(method, path, body) {
+  const sentAs = identity;
+  const headers = {};
   if (body !== undefined) headers["Content-Type"] = "application/json";
-  const res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), credentials: "same-origin" });
+  const res = await fetch(path, { method, body: body === undefined ? undefined : JSON.stringify(body), ...asTab(headers) });
   const text = await res.text();
+  if (sentAs !== identity) return { status: res.status, stale: true };
   let parsed = text;
   try { parsed = JSON.parse(text); } catch {}
   show(res.status, parsed);
@@ -293,12 +343,13 @@ async function finishAppLogin() {
   const body = { code: q.get("code"), code_verifier: store.getItem("verifier") };
   if (store.getItem("device-name")) body.device_name = store.getItem("device-name");
   const res = await call("POST", "/api/auth/oidc/token", body);
-  if (res.status === 200) { store.setItem("token", res.body.token); store.setItem("refresh", res.body.storage_refresh_token); store.removeItem("refresh-prev"); }
+  if (res.status === 200) signInAs(res.body.token, res.body.storage_refresh_token);
   refreshWho();
 }
 async function refreshWho() {
-  const headers = store.getItem("token") ? { Authorization: "Bearer " + store.getItem("token") } : {};
-  const res = await fetch("/api/account", { headers });
+  const sentAs = identity;
+  const res = await fetch("/api/account", asTab({}));
+  if (sentAs !== identity) return;
   $("who").textContent = res.ok ? (await res.json()).user.email + (store.getItem("token") ? " (bearer)" : " (cookie)") : "signed out";
   const short = (t) => t ? t.slice(0, 8) + "…" : "none";
   $("refresh-state").textContent = store.getItem("refresh")
@@ -367,19 +418,37 @@ $("account-app").onclick = async () => {
 };
 $("sign-out-app").onclick = async () => {
   await call("POST", "/api/auth/logout");
-  store.removeItem("token"); store.removeItem("refresh"); store.removeItem("refresh-prev");
+  forgetIdentity();
+  for (const key of ["token", "refresh", "refresh-prev", "access", "endpoint"]) store.removeItem(key);
   location.href = "/account/sign-out?" + appReturn();
 };
-$("logout").onclick = async () => { await call("POST", "/api/auth/logout"); store.clear(); refreshWho(); };
-$("forget").onclick = () => { store.clear(); refreshWho(); };
+$("logout").onclick = async () => { await call("POST", "/api/auth/logout"); forgetIdentity(); store.clear(); refreshWho(); };
+$("forget").onclick = () => { forgetIdentity(); store.clear(); refreshWho(); };
 $("choose-region").onclick = () => call("PUT", "/api/account/region", { region_id: $("region").value });
 $("delete-account").onclick = () => call("DELETE", "/api/account");
 $("restore-account").onclick = () => call("POST", "/api/account/restore");
 $("revoke").onclick = () => call("DELETE", "/api/sessions/" + encodeURIComponent($("session-id").value));
+$("invite-create").onclick = async () => {
+  const token = b64url(crypto.getRandomValues(new Uint8Array(32)));
+  const res = await call("POST", "/api/invites",
+    { collection_id: $("collection").value.trim(), token, access: $("invite-access").value, sealed_key: "sealed-vault-key" });
+  if (res.status === 201) { $("invite-id").value = res.body.invite.id; $("invite-token").value = token; }
+};
+$("invite-get").onclick = () => call("GET", "/api/invites/" + encodeURIComponent($("invite-id").value.trim()));
+$("invite-cancel").onclick = () => call("DELETE", "/api/invites/" + encodeURIComponent($("invite-id").value.trim()));
+$("invite-redeem").onclick = async () => {
+  const res = await call("POST", "/api/invites/redeem", { token: $("invite-token").value.trim(), device_name: $("invite-name").value });
+  if (res.status === 200) {
+    signInAs(res.body.token, res.body.storage_refresh_token);
+    refreshWho();
+  }
+};
+$("invite-page").onclick = (e) => { e.preventDefault(); window.open("/pair/" + encodeURIComponent($("invite-token").value.trim())); };
 const exchange = (token) => call("POST", "/api/storage/token", { refresh_token: token || "" });
 $("storage-token").onclick = async () => {
   const sent = store.getItem("refresh");
   const res = await exchange(sent);
+  if (res.stale) return;
   if (res.status === 200 && res.body.refresh_token !== sent) {
     store.setItem("refresh-prev", sent);
     store.setItem("refresh", res.body.refresh_token);
@@ -389,15 +458,16 @@ $("storage-token").onclick = async () => {
 };
 $("storage-token-previous").onclick = async () => {
   const res = await exchange(store.getItem("refresh-prev"));
-  if (res.status === 200) {
+  if (!res.stale && res.status === 200) {
     show(200, { same_successor_as_held: res.body.refresh_token === store.getItem("refresh"), response: res.body });
   }
 };
 $("storage-token-race").onclick = async () => {
-  const sent = store.getItem("refresh");
+  const sent = store.getItem("refresh"), sentAs = identity;
   const opts = (token) => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ refresh_token: token || "" }) });
   const results = await Promise.all([fetch("/api/storage/token", opts(sent)), fetch("/api/storage/token", opts(sent))]);
   const bodies = await Promise.all(results.map((r) => r.json()));
+  if (sentAs !== identity) return;
   if (results.every((r) => r.ok)) {
     store.setItem("refresh-prev", sent);
     store.setItem("refresh", bodies[0].refresh_token);

@@ -7,6 +7,8 @@
 //	kind     signed by   iss         aud         claims                 lifetime
 //	access   API         notes-api   region id   sub, scope=blobs       24h
 //	                                             or scope=blobs.read
+//	agent    API         notes-api   region id   sub, scope=blobs.agent 24h
+//	                                             upload, blobs          (grant 1h)
 //	admin    API         notes-api   region id   scope=admin (no sub)   5 min
 //	receipt  region      region id   notes-api   sub, key, size         24h
 //
@@ -35,6 +37,8 @@
 package hostedauth
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"regexp"
@@ -56,8 +60,23 @@ const (
 	// scopeBlobsRead is the scope of access tokens that may only read: an
 	// account without a subscription keeps its notes readable.
 	scopeBlobsRead = "blobs.read"
+	// scopeBlobsAgent is the scope of an agent session's tokens, which reach
+	// one collection of the account, not the whole of it: they upload when
+	// they say so, and download only the blobs they grant. A storage service
+	// from before agent pairing refuses the scope rather than taking one for
+	// a whole account's token.
+	scopeBlobsAgent = "blobs.agent"
 	// scopeAdmin is the scope of admin tokens.
 	scopeAdmin = "admin"
+	// blobGrantTTL is how long a download grant stays valid.
+	blobGrantTTL = time.Hour
+	// MaxGrantedBlobs is the most blobs one download grant names, as many as
+	// one batch download fetches.
+	MaxGrantedBlobs = 200
+	// grantHashSize is the bytes of a granted key's SHA-256 a grant carries:
+	// enough that no other key of the account shares one by chance, few
+	// enough that a full grant fits in an Authorization header.
+	grantHashSize = 8
 	// accessTokenTTL is how long an access token stays valid.
 	accessTokenTTL = 24 * time.Hour
 	// adminTokenTTL is how long an admin token stays valid.
@@ -100,6 +119,31 @@ type AccessToken struct {
 	UserID string
 	// Write reports that the token may upload, not only read.
 	Write bool
+	// agent marks an agent's token, which downloads only the blobs whose
+	// grantHashes it carries.
+	agent       bool
+	grantHashes string
+}
+
+// Reads reports whether the token may download the user's blob key: any of
+// them, unless it is an agent's, which reads only the blobs it grants.
+func (a AccessToken) Reads(key string) bool {
+	if !a.agent {
+		return true
+	}
+	hash := grantHash(key)
+	for i := 0; i+grantHashSize <= len(a.grantHashes); i += grantHashSize {
+		if a.grantHashes[i:i+grantHashSize] == hash {
+			return true
+		}
+	}
+	return false
+}
+
+// grantHash is the part of key's SHA-256 a download grant carries.
+func grantHash(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return string(sum[:grantHashSize])
 }
 
 // Receipt is a verified upload receipt.
@@ -112,6 +156,11 @@ type Receipt struct {
 type scopedClaims struct {
 	jwt.RegisteredClaims
 	Scope string `json:"scope"`
+	// Upload and Blobs are an agent token's (scopeBlobsAgent): whether it
+	// may upload, and the grantHash of each blob it may download,
+	// concatenated and base64url-encoded.
+	Upload bool   `json:"upload,omitempty"`
+	Blobs  string `json:"blobs,omitempty"`
 }
 
 type receiptClaims struct {
@@ -152,6 +201,46 @@ func (m *Minter) mintAccess(region, userID, scope string) (string, time.Time, er
 	return m.mint(region, userID, scope, accessTokenTTL)
 }
 
+// MintAgentAccess signs a 24h access token for an agent session of userID at
+// region. It uploads if upload is set and downloads nothing: the agent asks
+// the API for a MintBlobGrant for the blobs it needs.
+func (m *Minter) MintAgentAccess(region, userID string, upload bool) (string, time.Time, error) {
+	return m.mintAgent(region, userID, upload, nil, accessTokenTTL)
+}
+
+// MintBlobGrant signs a 1h token for an agent session of userID at region
+// that downloads keys, at most MaxGrantedBlobs of the user's blob keys, and
+// nothing else. The caller has checked the agent may read each of them.
+func (m *Minter) MintBlobGrant(region, userID string, keys []string) (string, time.Time, error) {
+	if len(keys) > MaxGrantedBlobs {
+		return "", time.Time{}, fmt.Errorf("%d keys, at most %d", len(keys), MaxGrantedBlobs)
+	}
+	for _, key := range keys {
+		if !ids.IsOwnBlobKey(userID, key) {
+			return "", time.Time{}, fmt.Errorf("key %q is not a blob key of %q", key, userID)
+		}
+	}
+	return m.mintAgent(region, userID, false, keys, blobGrantTTL)
+}
+
+func (m *Minter) mintAgent(region, userID string, upload bool, keys []string, ttl time.Duration) (string, time.Time, error) {
+	if err := checkRegion(region); err != nil {
+		return "", time.Time{}, err
+	}
+	if !ids.IsUserID(userID) {
+		return "", time.Time{}, fmt.Errorf("user id %q is not a UUID", userID)
+	}
+	var hashes strings.Builder
+	for _, key := range keys {
+		hashes.WriteString(grantHash(key))
+	}
+	return m.mintClaims(region, userID, ttl, scopedClaims{
+		Scope:  scopeBlobsAgent,
+		Upload: upload,
+		Blobs:  base64.RawURLEncoding.EncodeToString([]byte(hashes.String())),
+	})
+}
+
 // MintAdmin signs a 5-minute admin token for region.
 func (m *Minter) MintAdmin(region string) (string, error) {
 	if err := checkRegion(region); err != nil {
@@ -162,16 +251,22 @@ func (m *Minter) MintAdmin(region string) (string, error) {
 }
 
 func (m *Minter) mint(region, subject, scope string, ttl time.Duration) (string, time.Time, error) {
+	return m.mintClaims(region, subject, ttl, scopedClaims{Scope: scope})
+}
+
+// mintClaims signs claims, issued now by the API to region about subject and
+// expiring after ttl.
+func (m *Minter) mintClaims(region, subject string, ttl time.Duration, claims scopedClaims) (string, time.Time, error) {
 	now := m.now()
 	exp := now.Add(ttl)
-	token, err := sign(m.key, scopedClaims{
+	claims.RegisteredClaims = jwt.RegisteredClaims{
 		Issuer:    apiIssuer,
 		Subject:   subject,
 		Audience:  jwt.ClaimStrings{region},
 		IssuedAt:  jwt.NewNumericDate(now),
 		ExpiresAt: jwt.NewNumericDate(exp),
-		Scope:     scope,
-	})
+	}
+	token, err := sign(m.key, claims)
 	if err != nil {
 		return "", time.Time{}, err
 	}
@@ -199,17 +294,28 @@ func NewVerifier(keys KeySet, region string, opts ...Option) (*Verifier, error) 
 	return &Verifier{keys: keys, region: region, now: buildOptions(opts).now}, nil
 }
 
-// VerifyAccess checks an access token, of either scope, and returns its
-// user and whether it may write.
+// VerifyAccess checks an access token, of any scope an access token has, an
+// agent's included, and returns its user, whether it may write, and what it
+// may read (AccessToken.Reads).
 func (v *Verifier) VerifyAccess(token string) (AccessToken, error) {
-	c, err := v.verify(token, scopeBlobs, scopeBlobsRead)
+	c, err := v.verify(token, scopeBlobs, scopeBlobsRead, scopeBlobsAgent)
 	if err != nil {
 		return AccessToken{}, err
 	}
 	if !ids.IsUserID(c.Subject) {
 		return AccessToken{}, invalid(errors.New("sub is not a UUID"))
 	}
-	return AccessToken{UserID: c.Subject, Write: c.Scope == scopeBlobs}, nil
+	if c.Scope != scopeBlobsAgent {
+		if c.Upload || c.Blobs != "" {
+			return AccessToken{}, invalid(errors.New("an account's token carries an agent's claims"))
+		}
+		return AccessToken{UserID: c.Subject, Write: c.Scope == scopeBlobs}, nil
+	}
+	hashes, err := base64.RawURLEncoding.Strict().DecodeString(c.Blobs)
+	if err != nil || len(hashes)%grantHashSize != 0 || len(hashes) > MaxGrantedBlobs*grantHashSize {
+		return AccessToken{}, invalid(errors.New("malformed blobs claim"))
+	}
+	return AccessToken{UserID: c.Subject, Write: c.Upload, agent: true, grantHashes: string(hashes)}, nil
 }
 
 // VerifyAdmin checks an admin token.

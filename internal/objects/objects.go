@@ -11,6 +11,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"strings"
 	"time"
 	"uuid"
 
@@ -539,12 +540,22 @@ type Blob struct {
 	key     string
 	size    int64
 	receipt bool
+	// collection, when set, is the only collection whose staged blob this
+	// is: an agent session's claim.
+	collection *string
 }
 
 // StagedBlob is a blob the user uploaded to this server, which recorded it in
 // the ledger as staged. The mutation claims it only while it is still staged
 // and less than 24 hours old, and fails with ErrBlobNotStaged otherwise.
 func StagedBlob(key string) Blob { return Blob{key: key} }
+
+// CollectionStagedBlob is StagedBlob for an agent session bound to
+// collectionID: it claims only a blob staged for that collection (see
+// blobs.StageIn), never one a full session staged.
+func CollectionStagedBlob(key, collectionID string) Blob {
+	return Blob{key: key, collection: &collectionID}
+}
 
 // ReceiptBlob is a blob a storage service holds, as a receipt the caller has
 // already verified describes it. The server never saw the upload, so the
@@ -555,7 +566,7 @@ func ReceiptBlob(key string, size int64) Blob { return Blob{key: key, size: size
 // take reserves the blob for the mutation in tx and returns its size.
 func (b Blob) take(ctx context.Context, tx *db.Tx, userID string) (int64, error) {
 	if !b.receipt {
-		return stagedBlobSize(ctx, tx, userID, b.key)
+		return stagedBlobSize(ctx, tx, userID, b.key, b.collection)
 	}
 	// Two mutations spending the same receipt race on the primary key: the
 	// loser waits for the winner's transaction and then inserts nothing.
@@ -572,13 +583,16 @@ func (b Blob) take(ctx context.Context, tx *db.Tx, userID string) (int64, error)
 }
 
 // stagedBlobSize locks the user's staged blob and returns its size, or
-// returns ErrBlobNotStaged.
-func stagedBlobSize(ctx context.Context, tx *db.Tx, userID, blobKey string) (int64, error) {
+// returns ErrBlobNotStaged. With collection set, only a blob staged for that
+// collection counts.
+func stagedBlobSize(ctx context.Context, tx *db.Tx, userID, blobKey string, collection *string) (int64, error) {
 	var size int64
-	err := tx.QueryRowContext(ctx, `SELECT size_bytes FROM blob_ledger
+	var stagedFor sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT size_bytes, collection_id FROM blob_ledger
 		WHERE blob_key = $1 AND user_id = $2 AND state = 'staged'
-		AND created_at > $3`+tx.Dialect().ForUpdate(), blobKey, userID, db.Timestamp(time.Now().Add(-24*time.Hour))).Scan(&size)
-	if errors.Is(err, sql.ErrNoRows) {
+		AND created_at > $3`+tx.Dialect().ForUpdate(), blobKey, userID, db.Timestamp(time.Now().Add(-24*time.Hour))).Scan(&size, &stagedFor)
+	if errors.Is(err, sql.ErrNoRows) ||
+		err == nil && collection != nil && (!stagedFor.Valid || !strings.EqualFold(stagedFor.String, *collection)) {
 		return 0, ErrBlobNotStaged
 	}
 	return size, err

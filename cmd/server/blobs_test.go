@@ -79,7 +79,7 @@ func TestStreamBlobBatch(t *testing.T) {
 
 	var out bytes.Buffer
 	keys := []string{present, absent, foreign, "../../etc/passwd", "", present}
-	if err := streamBlobBatch(&out, store, fuzzUser, keys); err != nil {
+	if err := streamBlobBatch(&out, store, fuzzUser, keys, nil); err != nil {
 		t.Fatal(err)
 	}
 	frames := decodeFrames(t, out.Bytes())
@@ -113,7 +113,7 @@ func TestStreamBlobBatchCap(t *testing.T) {
 
 	var out bytes.Buffer
 	keys := []string{first, second, third, small}
-	if err := streamBlobBatch(&out, store, fuzzUser, keys); err != nil {
+	if err := streamBlobBatch(&out, store, fuzzUser, keys, nil); err != nil {
 		t.Fatal(err)
 	}
 	if out.Len() > blobframe.MaxBatchBytes {
@@ -135,7 +135,7 @@ func TestStreamBlobBatchShipsFirstOversizeBlob(t *testing.T) {
 	store := sparseStore(t, map[string]int64{oversize: blobframe.MaxBatchBytes + 1, next: 8})
 
 	var out bytes.Buffer
-	if err := streamBlobBatch(&out, store, fuzzUser, []string{oversize, next}); err != nil {
+	if err := streamBlobBatch(&out, store, fuzzUser, []string{oversize, next}, nil); err != nil {
 		t.Fatal(err)
 	}
 	frames := decodeFrames(t, out.Bytes())
@@ -152,7 +152,7 @@ func TestStreamBlobBatchSkipsUnframeableFile(t *testing.T) {
 	store := sparseStore(t, map[string]int64{huge: blobframe.MaxBlobBytes + 1})
 
 	var out bytes.Buffer
-	if err := streamBlobBatch(&out, store, fuzzUser, []string{huge}); err != nil {
+	if err := streamBlobBatch(&out, store, fuzzUser, []string{huge}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if frames := decodeFrames(t, out.Bytes()); frames[0].Status != blobframe.Missing {
@@ -165,7 +165,7 @@ func batchRequest(store *blobs.Store, body string) *httptest.ResponseRecorder {
 	session := &auth.Session{ID: "session", User: auth.User{ID: fuzzUser}}
 	r = r.WithContext(syncapi.WithSession(r.Context(), session))
 	w := httptest.NewRecorder()
-	handleBatchFetchBlobs(store)(w, r)
+	handleBatchFetchBlobs(nil, store)(w, r)
 	return w
 }
 
@@ -283,7 +283,7 @@ func FuzzStreamBlobBatch(f *testing.F) {
 			}
 		}
 		var out bytes.Buffer
-		if err := streamBlobBatch(&out, store, fuzzUser, keys); err != nil {
+		if err := streamBlobBatch(&out, store, fuzzUser, keys, nil); err != nil {
 			t.Fatalf("stream failed for %q: %v", keys, err)
 		}
 		frames := decodeFrames(t, out.Bytes())

@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"runtime/debug"
 
+	"futo-notes-server/internal/httputil"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/hlog"
 	"github.com/rs/zerolog/log"
@@ -78,7 +79,7 @@ func WriteJSON(w http.ResponseWriter, status int, v any) {
 // ServerError logs an internal failure with request context and answers with
 // the generic 500 body. action says what the handler was doing.
 func ServerError(w http.ResponseWriter, r *http.Request, action string, err error) {
-	hlog.FromRequest(r).Error().Err(err).Str("action", action).Str("method", r.Method).Str("path", r.URL.Path).Msg("internal server error")
+	hlog.FromRequest(r).Error().Err(err).Str("action", action).Str("method", r.Method).Str("path", httputil.LogPath(r)).Msg("internal server error")
 	WriteError(w, http.StatusInternalServerError, "internal server error")
 }
 
@@ -106,7 +107,7 @@ func RecoverPanicWith(answer func(http.ResponseWriter, *http.Request)) func(http
 				hlog.FromRequest(r).Error().
 					Str(zerolog.ErrorFieldName, fmt.Sprint(panicValue)).
 					Str("method", r.Method).
-					Str("path", r.URL.Path).
+					Str("path", httputil.LogPath(r)).
 					Str("stack", string(debug.Stack())).
 					Msg("panic")
 				w.Header().Set("Connection", "close")

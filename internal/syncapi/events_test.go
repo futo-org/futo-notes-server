@@ -97,7 +97,9 @@ func TestSyncEventsEndOnceTheSessionIsNotAlive(t *testing.T) {
 		if SessionFrom(r).ID != "session" {
 			t.Errorf("alive asked about session %q", SessionFrom(r).ID)
 		}
-		return checks.Add(1) < 3
+		// Once when subscribed, then before each ping: the third ping's
+		// check ends the stream.
+		return checks.Add(1) < 4
 	})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		handler(w, r.WithContext(WithSession(r.Context(), &auth.Session{ID: "session", User: testUser})))
@@ -119,6 +121,16 @@ func TestSyncEventsEndOnceTheSessionIsNotAlive(t *testing.T) {
 	}
 	if want := "event: ready\ndata:\n\n" + strings.Repeat("event: ping\ndata:\n\n", 2); string(body) != want {
 		t.Fatalf("stream = %q, want %q", body, want)
+	}
+}
+
+func TestSyncEventsOfADeadSessionEndBeforeReady(t *testing.T) {
+	handler := handleSyncEvents(events.NewHub(), time.Hour, func(*http.Request) bool { return false })
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequestWithContext(WithSession(t.Context(), &auth.Session{ID: "session", User: testUser}), http.MethodGet, "/", nil)
+	handler(recorder, request)
+	if recorder.Body.Len() != 0 {
+		t.Fatalf("stream = %q, want it ended before ready", recorder.Body.String())
 	}
 }
 

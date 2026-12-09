@@ -652,7 +652,9 @@ func TestDashboardParity(t *testing.T) {
 			if _, others := browser.sessionIDs(); slices.Contains(others, firstID) {
 				t.Fatalf("API still lists %s", firstID)
 			}
-			expectHostedError(t, browser.do(http.MethodDelete, "/api/sessions/"+firstID, nil), http.StatusNotFound, "not_found")
+			if res := browser.do(http.MethodDelete, "/api/sessions/"+firstID, nil); res.status != http.StatusNotFound {
+				t.Fatalf("API revoke of a revoked device = %d %s", res.status, res.body)
+			}
 
 			browser.expect(http.MethodDelete, "/api/sessions/"+secondID, nil, http.StatusNoContent)
 			expectLacks(t, browser.expect(http.MethodGet, "/dashboard/devices", nil, http.StatusOK), secondID)

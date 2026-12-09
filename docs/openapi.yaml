@@ -47,6 +47,27 @@ info:
     Anything the authenticated user does not own returns `404`, never `403`, so
     the API does not leak existence across tenants.
 
+    ## Agent sessions
+
+    A session from a redeemed invite (`kind: agent`) has `read` or `write`
+    access instead of `full`, and every route it cannot use answers
+    `403 {"code": "forbidden_for_access"}`. `read` reaches the GET routes of
+    auth, collections, keys, objects, create-mutations, blobs and the event
+    stream, plus `POST /api/blobs/batch` and logout; `write` adds collection
+    claim, object and blob-object writes, blob upload and blob delete. Key
+    writes, collection deletion, `/api/invites*`, `/api/sessions*`, and any
+    route added later are `full` only.
+
+    An agent session reaches only the collection its invite named:
+    `GET /api/collections` lists only it, `POST /api/collections` returns it
+    (`200`) and never creates one, a route under `/api/collections/{id}` for
+    any other collection answers `403 {"code": "forbidden_for_access"}`, the
+    event stream carries only its changes, and blob reads treat another
+    collection's blob as absent. A blob an agent stages is staged for its
+    collection, and an agent claims or deletes no other staged blob (`409`
+    blob is not staged, `404` on delete). Deleting the collection signs the
+    agent out.
+
     ## Limits
 
     | Limit | Default | Applies to |
@@ -60,7 +81,11 @@ info:
     | pull page size | clamped to 1000 | `?limit` on the objects list |
     | `Mutation-Id` length | 1–128 chars | every object mutation |
     | login rate limit | 10 per 60s per client | `POST /api/auth/password/login` |
-    | session TTL | 7 days, no sliding renewal | all sessions |
+    | redeem rate limit | 10 per 60s per client | `POST /api/invites/redeem` |
+    | session TTL | 7 days, no sliding renewal | login (`device`) sessions |
+    | agent session TTL | 90 days after last recorded use | `agent` sessions |
+    | pending invites | 10 per user | `POST /api/invites` |
+    | invite lifetime | 30 minutes | `POST /api/invites` |
 
     Any operation may also return `500 {"error": "internal server error"}`; that
     is omitted from individual operations below.
@@ -92,6 +117,10 @@ tags:
     description: Opaque ciphertext storage
   - name: sync
     description: Change notification stream
+  - name: pairing
+    description: |
+      One-time invites that pair an agent with a vault, and the device list.
+      Served by the self-hosted server only; see `Capability.pairing`.
 
 paths:
   /:
@@ -170,11 +199,15 @@ paths:
                 name:
                   type: string
                   description: Defaults to the email's local part.
+                device_name:
+                  $ref: "#/components/schemas/LoginDeviceName"
+                device_id:
+                  $ref: "#/components/schemas/LoginDeviceId"
       responses:
         "200":
           $ref: "#/components/responses/LoginSuccess"
         "400":
-          description: Invalid JSON, or `email` missing
+          description: Invalid JSON, `email` missing, or a device field too long
           content:
             application/json:
               schema:
@@ -192,9 +225,9 @@ paths:
         (`FUTO_NOTES_PASSWORD_HASH`), lazily upserts the singleton user
         (`sub='local'`), and opens a session.
 
-        Rate limited to `AUTH_RATE_LIMIT` (default 10) attempts per
-        `AUTH_RATE_LIMIT_WINDOW_MS` (default 60000) per client, before the route
-        handler runs.
+        Rate limited to 10 attempts per 60 seconds per client address (the
+        connection's peer, or behind a proxy listed in `TRUSTED_PROXIES` the
+        client it forwarded for), before the route handler runs.
       requestBody:
         required: true
         content:
@@ -205,11 +238,15 @@ paths:
               properties:
                 password:
                   type: string
+                device_name:
+                  $ref: "#/components/schemas/LoginDeviceName"
+                device_id:
+                  $ref: "#/components/schemas/LoginDeviceId"
       responses:
         "200":
           $ref: "#/components/responses/LoginSuccess"
         "400":
-          description: Invalid JSON, or `password` missing
+          description: Invalid JSON, `password` missing, or a device field too long
           content:
             application/json:
               schema:
@@ -1199,6 +1236,285 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
 
+  /api/invites:
+    post:
+      operationId: createInvite
+      tags: [pairing]
+      summary: Create a one-time invite (full sessions only)
+      description: |
+        The app generates `token` and a secret (each 32 random bytes, base64url
+        without padding) and seals the vault key with a key derived from the
+        secret; the secret never reaches the server. The server stores only
+        SHA-256(`token`). The invite is for `collection_id`, which must be the
+        caller's and already hold vault key material (`PUT
+        /api/collections/{id}/key`); creating an invite never creates a
+        collection. It expires 30 minutes after creation.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [collection_id, token, access, sealed_key]
+              properties:
+                collection_id:
+                  type: string
+                  format: uuid
+                token:
+                  type: string
+                  pattern: "^[A-Za-z0-9_-]{43}$"
+                access:
+                  $ref: "#/components/schemas/InviteAccess"
+                sealed_key:
+                  type: string
+                  minLength: 1
+                  maxLength: 1024
+      responses:
+        "201":
+          description: Invite created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InviteEnvelope"
+        "400":
+          description: Invalid JSON, no `collection_id`, or an invalid `token`, `access` or `sealed_key`
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/ForbiddenForAccess"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: |
+            `vault_key_missing`: the collection has no vault key material yet.
+            `too_many_invites`: the user already has 10 pending invites.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CodedError"
+              example: { code: too_many_invites, error: too many pending invites }
+    get:
+      operationId: listInvites
+      tags: [pairing]
+      summary: Pending invites, newest first (full sessions only)
+      description: Only invites that are unused, uncancelled and unexpired.
+      responses:
+        "200":
+          description: The caller's pending invites
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [invites]
+                properties:
+                  invites:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Invite"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/ForbiddenForAccess"
+
+  /api/invites/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: getInvite
+      tags: [pairing]
+      summary: One invite in any status (full sessions only)
+      description: |
+        An app polls this while it shows an invite, until `status` is `used`
+        (then `session` says who connected) or `expired`.
+      responses:
+        "200":
+          description: The invite
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InviteEnvelope"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/ForbiddenForAccess"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      operationId: cancelInvite
+      tags: [pairing]
+      summary: Cancel an invite (full sessions only)
+      description: |
+        Cancels a pending invite. An invite that is already used, cancelled or
+        expired is left as it is, also with `204`.
+      responses:
+        "204":
+          description: Cancelled, or no longer pending
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/ForbiddenForAccess"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /api/invites/redeem:
+    post:
+      operationId: redeemInvite
+      tags: [pairing]
+      security: []
+      summary: Redeem an invite for an agent session
+      description: |
+        Needs no session; a stale one is ignored. Uses the invite once: of
+        several concurrent redeems of one token exactly one succeeds. Opens an
+        `agent` session with the invite's access, `device_name`, the
+        client's address (the connection's peer, or behind a proxy listed in
+        `TRUSTED_PROXIES` the client it forwarded for) and User-Agent, which lasts 90 days after its last recorded use.
+
+        Rate limited to 10 attempts per 60 seconds per client address, with its
+        own counter.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, device_name]
+              properties:
+                token:
+                  type: string
+                device_name:
+                  type: string
+                  description: Trimmed; 1 to 100 characters.
+      responses:
+        "200":
+          description: The agent's session and what it needs to open the vault
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, user, collection_id, access, sealed_key]
+                properties:
+                  token:
+                    type: string
+                    description: Raw session token, used as a bearer token.
+                  user:
+                    $ref: "#/components/schemas/User"
+                  collection_id:
+                    type: string
+                    format: uuid
+                  access:
+                    $ref: "#/components/schemas/InviteAccess"
+                  sealed_key:
+                    type: string
+        "400":
+          description: Invalid JSON, or `device_name` empty or too long
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: |
+            The token is unknown, used, cancelled or expired. All four get this
+            same answer.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CodedError"
+              example: { code: invite_invalid, error: invite is not valid }
+        "429":
+          description: Rate limit exceeded. Carries a `Retry-After` header in seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+                minimum: 1
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example: { error: too many requests }
+
+  /api/sessions:
+    get:
+      operationId: listSessions
+      tags: [pairing]
+      summary: The caller's live sessions (full sessions only)
+      description: Most recently used first.
+      responses:
+        "200":
+          description: Live sessions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sessions]
+                properties:
+                  sessions:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Session"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/ForbiddenForAccess"
+
+  /api/sessions/{id}:
+    delete:
+      operationId: deleteSession
+      tags: [pairing]
+      summary: Sign a session out (full sessions only)
+      description: |
+        The session's token gets `401 invalid_session` from then on, and any
+        `/api/sync/events` stream it holds ends at once.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Signed out
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/ForbiddenForAccess"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /pair/{token}:
+    get:
+      operationId: pairPage
+      tags: [pairing]
+      security: []
+      summary: Explain a pairing link to an agent that fetched it
+      description: |
+        A short static text page: what the link is, that the part after `#`
+        is needed, and the `futo-notes` commands that use it. It is the same
+        for every token and looks nothing up.
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The explanation
+          content:
+            text/plain:
+              schema:
+                type: string
+
 components:
   securitySchemes:
     bearerAuth:
@@ -1326,6 +1642,16 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
           example: { error: not found }
+    ForbiddenForAccess:
+      description: |
+        The caller is an agent session whose `read` or `write` access does not
+        reach this route, or that names a collection other than the one it
+        was paired with. Login sessions have `full` access and never get it.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/CodedError"
+          example: { code: forbidden_for_access, error: this session can't do that }
     BlobTooLarge:
       description: Body exceeds `MAX_BLOB_BYTES` (default 100 MiB)
       content:
@@ -1341,6 +1667,104 @@ components:
       properties:
         error:
           type: string
+
+    CodedError:
+      type: object
+      required: [code, error]
+      properties:
+        code:
+          type: string
+        error:
+          type: string
+
+    LoginDeviceName:
+      type: string
+      maxLength: 100
+      description: |
+        What the app calls this device, shown in the device list. Trimmed.
+        Optional.
+    LoginDeviceId:
+      type: string
+      maxLength: 100
+      description: |
+        A stable id for this device. Logging in with one signs out the user's
+        other `device` sessions with the same id. Optional.
+
+    InviteAccess:
+      type: string
+      enum: [read, write]
+
+    Invite:
+      type: object
+      required: [id, access, created_at, expires_at, status, used_at, session]
+      properties:
+        id:
+          type: string
+          format: uuid
+        access:
+          $ref: "#/components/schemas/InviteAccess"
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        status:
+          type: string
+          enum: [pending, used, cancelled, expired]
+        used_at:
+          type: string
+          format: date-time
+          nullable: true
+        session:
+          description: The session the invite created, while it still exists.
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/Session"
+
+    InviteEnvelope:
+      type: object
+      required: [invite]
+      properties:
+        invite:
+          $ref: "#/components/schemas/Invite"
+
+    Session:
+      type: object
+      required: [id, kind, access, device_name, created_at, last_used_at, expires_at, ip, user_agent, current]
+      properties:
+        id:
+          type: string
+          format: uuid
+        kind:
+          type: string
+          enum: [device, agent]
+          description: "`device` is a login; `agent` a redeemed invite."
+        access:
+          type: string
+          enum: [full, read, write]
+        device_name:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        last_used_at:
+          type: string
+          format: date-time
+          description: Recorded at most once an hour.
+        expires_at:
+          type: string
+          format: date-time
+        ip:
+          type: string
+          nullable: true
+          description: The address the session connected from, as the server saw it.
+        user_agent:
+          type: string
+        current:
+          type: boolean
+          description: True for the session making the request.
 
     Capability:
       type: object
@@ -1363,6 +1787,17 @@ components:
           enum: [closed]
         billing:
           type: boolean
+        pairing:
+          type: object
+          required: [version]
+          description: |
+            Present where agent pairing (`/api/invites`, `/api/sessions`) is
+            served: the self-hosted server and the hosted API. A client
+            supports pairing iff `version` is 1.
+          properties:
+            version:
+              type: integer
+              enum: [1]
         mutation_ids:
           type: object
           required: [supported, required, retention_days, successful_create_outcomes]
