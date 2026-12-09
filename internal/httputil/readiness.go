@@ -25,13 +25,16 @@ func (rd *Readiness) BeginDrain() { rd.draining.Store(true) }
 // Wrap answers ReadyPath ahead of next, so probes stay out of the access log
 // and metrics: 200 while serving, 503 once draining. It checks no
 // dependency: an outage of the database or of S3 is shared by every replica,
-// and failing them all would only empty the Service.
+// and failing them all would only empty the Service. Any origin may read the
+// answer: the dashboard's region step times the storage service's probe from
+// the browser and must skip a region that answers 503.
 func (rd *Readiness) Wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != ReadyPath {
 			next.ServeHTTP(w, r)
 			return
 		}
+		w.Header().Set("Access-Control-Allow-Origin", "*")
 		if rd.draining.Load() {
 			http.Error(w, "draining", http.StatusServiceUnavailable)
 			return

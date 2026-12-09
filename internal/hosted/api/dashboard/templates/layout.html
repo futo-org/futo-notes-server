@@ -24,6 +24,7 @@
 <script src="https://{{.FrontendAPI}}/npm/@clerk/clerk-js@6/dist/clerk.browser.js" data-clerk-publishable-key="{{.PublishableKey}}" crossorigin="anonymous" defer></script>
 {{- end}}
 <script src="/dashboard/static/account.js" defer></script>
+<script src="/dashboard/static/region.js" defer></script>
 </head>
 <body hx-target="#page"{{with .HXHeaders}} hx-headers="{{.}}"{{end}}>
 <a class="skip" href="#main">Skip to content</a>
@@ -51,11 +52,11 @@
 
 {{define "page" -}}
 {{if .SignedIn -}}
-<nav aria-label="Account" hx-push-url="true">
+<nav aria-label="Account"{{if not .PlainNav}} hx-push-url="true"{{end}}>
 <ul>
-<li><a href="/dashboard" hx-get="/dashboard"{{if eq .Nav "overview"}} aria-current="page"{{end}}>Overview</a></li>
-<li><a href="/dashboard/devices" hx-get="/dashboard/devices"{{if eq .Nav "devices"}} aria-current="page"{{end}}>Devices</a></li>
-<li><a href="/dashboard/delete" hx-get="/dashboard/delete"{{if eq .Nav "delete"}} aria-current="page"{{end}}>Delete account</a></li>
+<li><a href="/dashboard"{{if not .PlainNav}} hx-get="/dashboard"{{end}}{{if eq .Nav "overview"}} aria-current="page"{{end}}>Overview</a></li>
+<li><a href="/dashboard/devices"{{if not .PlainNav}} hx-get="/dashboard/devices"{{end}}{{if eq .Nav "devices"}} aria-current="page"{{end}}>Devices</a></li>
+<li><a href="/dashboard/delete"{{if not .PlainNav}} hx-get="/dashboard/delete"{{end}}{{if eq .Nav "delete"}} aria-current="page"{{end}}>Delete account</a></li>
 </ul>
 </nav>
 {{end -}}

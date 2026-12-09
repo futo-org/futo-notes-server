@@ -30,6 +30,13 @@ Install order on a fresh environment:
    starts.
 
 Upgrades need no order, except where a key rotation (below) says otherwise.
+One release is an exception: the first `api` release whose dashboard picks the
+region by latency must go out **after every `storage` release** of the
+environment has been upgraded to answer `/readyz` with
+`Access-Control-Allow-Origin: *`. The browser skips a region whose probe it
+cannot read, so an older storage release would never be chosen, and a region
+cannot be changed once stored. Check each region first:
+`curl -sI https://<storage endpoint>/readyz | grep -i access-control`.
 
 ## Values per environment
 

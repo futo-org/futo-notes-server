@@ -17,7 +17,7 @@ Operators: see [Hosted deployment](Hosted%20deployment.md). Local development:
 | Topology | API: 3 replicas in one region on Kubernetes, backed by CloudNativePG. Storage: one deployment per region (3 regions), one S3 bucket per region, one prefix per user. |
 | Blob bytes | Clients send bytes **directly** to their region's storage service. The API never touches blob bytes. |
 | API surface | Stays under `/api` with the same sync contract. The endpoints that carry blob bytes are removed on hosted. New endpoints are listed below. |
-| Region | Each user picks a region once, at onboarding. It is fixed in v1. |
+| Region | Chosen once, at onboarding: the dashboard times a request from the browser to each region's storage service and takes the fastest (the first configured region without JavaScript or when none answers). It is fixed in v1. |
 | Login | OIDC (Authorization Code + PKCE) against Zitadel. Native apps sign in through the API, which hands them an opaque session token. |
 | Storage auth | At login, each device gets a session token and a **storage refresh token** bound to that session. The device exchanges the refresh token at the API for a **24h access JWT** and uses it for any number of storage requests. Revoking the session revokes both. |
 | Blob proof | Storage returns a **receipt signed by its region** with each upload. The device passes the receipt to the API when an object claims the blob. The API checks it offline. |
@@ -118,7 +118,7 @@ Server-rendered `html/template` pages under `/dashboard`, with a pinned, embedde
 action calls the same service code as the API endpoint it matches, so the two can't drift:
 
 - sign in and sign out
-- choose a region (on first visit)
+- set up storage: the region the browser reaches fastest (on first visit)
 - account overview
 - devices: list and revoke
 - delete account, and cancel a pending deletion

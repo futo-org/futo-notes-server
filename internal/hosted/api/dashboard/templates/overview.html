@@ -27,9 +27,9 @@
 {{with .Region -}}
 <p class="item-title"><strong>{{.Name}}</strong></p>
 {{with .Description}}<p class="item-desc">{{.}}</p>{{end}}
-<p class="hint">Chosen when you set up your account. It can't be changed.</p>
+<p class="hint">Picked when you set up your account, as the region your connection reached fastest. It can't be changed.</p>
 {{- else -}}
-<p>Not chosen yet. <a href="/dashboard/region">Choose a region</a> before syncing.</p>
+<p>Not set up yet. <a href="/dashboard/region">Set up storage</a> before syncing.</p>
 {{- end}}
 </div>
 </section>

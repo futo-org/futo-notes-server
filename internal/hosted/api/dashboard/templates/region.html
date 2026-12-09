@@ -1,23 +1,19 @@
-{{define "title"}}Choose a region{{end}}
+{{define "title"}}Setting up storage{{end}}
 
 {{define "main" -}}
-<h1>Choose where your notes are stored</h1>
-<p>Your notes are encrypted on your devices and stored in the region you choose. Pick the one closest to you.</p>
+<h1>Setting up storage</h1>
+<p>Your notes are encrypted on your devices. We store them in the region your connection reaches fastest.</p>
 <section class="section">
 <div class="card">
-<form class="stack" method="post" action="/dashboard/region" hx-post="/dashboard/region">
+<form class="stack" method="post" action="/dashboard/region" hx-post="/dashboard/region" data-region-probe>
 {{template "csrf-field" .}}
-<fieldset>
-<legend>Region</legend>
+<input type="hidden" name="region_id" value="{{(index .Regions 0).ID}}">
 {{- range .Regions}}
-<div class="choice">
-<input type="radio" id="region-{{.ID}}" name="region_id" value="{{.ID}}" required>
-<label for="region-{{.ID}}"><strong>{{.Name}}</strong> <span>{{.Description}}</span></label>
-</div>
+<input type="hidden" data-region="{{.ID}}" data-endpoint="{{.Endpoint}}">
 {{- end}}
-</fieldset>
-<p class="hint"><strong>You choose once: the region cannot be changed later.</strong></p>
-<button type="submit">Choose region</button>
+<p class="hint" data-probe-status hidden>Finding the closest region…</p>
+<noscript><button type="submit">Continue</button></noscript>
+<button type="submit" data-probe-continue hidden>Continue</button>
 </form>
 </div>
 </section>

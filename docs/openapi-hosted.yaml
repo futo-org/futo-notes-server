@@ -238,7 +238,9 @@ paths:
       description: |
         `200` while serving; `503` once SIGTERM starts the drain, while
         requests are still served. Does not check the database. Not logged,
-        not counted in metrics, and outside the `X-Request-Id` chain.
+        not counted in metrics, and outside the `X-Request-Id` chain. Any
+        origin may read it (`Access-Control-Allow-Origin: *`), as on the
+        storage service, which shares this probe.
       responses:
         "200":
           description: Ready

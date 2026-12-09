@@ -188,15 +188,38 @@ func TestDashboardOIDCSignInAndRegionChoice(t *testing.T) {
 
 	expectRedirect(t, browser.do(http.MethodGet, "/dashboard", nil), "/dashboard/region")
 	res := browser.expect(http.MethodGet, "/dashboard/region", nil, http.StatusOK)
+	// The page offers no choice: it defaults to the first region and lists
+	// every region's endpoint for region.js to time.
 	expectContains(t, res,
-		`<input type="radio" id="region-us-east" name="region_id" value="us-east" required>`,
-		`<label for="region-us-east"><strong>us-east name</strong> <span>us-east description</span></label>`,
-		`<label for="region-eu-central"><strong>eu-central name</strong> <span>eu-central description</span></label>`,
-		`cannot be changed later`)
+		`<input type="hidden" name="region_id" value="us-east">`,
+		`<input type="hidden" data-region="us-east" data-endpoint="http://storage-us-east.test">`,
+		`<input type="hidden" data-region="eu-central" data-endpoint="http://storage-eu-central.test">`,
+		`<script src="/dashboard/static/region.js" defer></script>`)
+	// Its navigation loads whole pages: an htmx swap would keep this page's
+	// widened CSP on the page it swaps in.
+	expectContains(t, res, `href="/dashboard/devices"`)
+	expectLacks(t, res, `hx-get="/dashboard`)
+	expectLacks(t, res, `type="radio"`)
+	// Continue is clickable only without JavaScript, or once region.js shows
+	// it: an early click would store the default before any region is timed.
+	expectContains(t, res,
+		`<noscript><button type="submit">Continue</button></noscript>`,
+		`<button type="submit" data-probe-continue hidden>Continue</button>`)
+	wantCSP := strings.Replace(dashboardCSP, "connect-src 'self'",
+		"connect-src 'self' http://storage-us-east.test http://storage-eu-central.test", 1)
+	if got := res.header.Get("Content-Security-Policy"); got != wantCSP {
+		t.Fatalf("region CSP = %q", got)
+	}
 
 	expectRenderedError(t, browser.submit("/dashboard/region", url.Values{"region_id": {"mars"}}), http.StatusBadRequest)
 
-	expectRedirect(t, browser.submit("/dashboard/region", url.Values{"region_id": {"eu-central"}}), "/dashboard")
+	// region.js submits through htmx. The region page's widened CSP must not
+	// outlive it, so htmx gets a full page load rather than a swapped-in
+	// overview.
+	res = browser.hxSubmit("/dashboard/region", url.Values{"region_id": {"eu-central"}})
+	if res.status != http.StatusNoContent || res.header.Get("HX-Redirect") != "/dashboard" || res.body != "" {
+		t.Fatalf("htmx region choice = %d, HX-Redirect %q %s", res.status, res.header.Get("HX-Redirect"), res.body)
+	}
 	if a := browser.account(); a.Region == nil || a.Region.ID != "eu-central" {
 		t.Fatalf("account = %#v", a)
 	}
@@ -205,11 +228,22 @@ func TestDashboardOIDCSignInAndRegionChoice(t *testing.T) {
 
 	// Once chosen, the choice is not offered again and cannot be repeated.
 	expectRedirect(t, browser.do(http.MethodGet, "/dashboard/region", nil), "/dashboard")
-	expectRenderedError(t, browser.submit("/dashboard/region", url.Values{"region_id": {"us-east"}}), http.StatusConflict)
+	// A repeat (a retry after a lost answer, a second tab) changes nothing
+	// and goes to the dashboard, which shows the region that was stored.
+	expectRedirect(t, browser.submit("/dashboard/region", url.Values{"region_id": {"us-east"}}), "/dashboard")
 	res = browser.hxSubmit("/dashboard/region", url.Values{"region_id": {"us-east"}})
-	expectAlertFragment(t, res, http.StatusConflict, "already chosen")
+	if res.status != http.StatusNoContent || res.header.Get("HX-Redirect") != "/dashboard" {
+		t.Fatalf("repeated htmx region choice = %d, HX-Redirect %q %s", res.status, res.header.Get("HX-Redirect"), res.body)
+	}
 	if a := browser.account(); a.Region.ID != "eu-central" {
 		t.Fatalf("region changed to %s", a.Region.ID)
+	}
+
+	// Without JavaScript, Continue posts the default and gets a 303.
+	plain := h.dashboardLogin(h.newSub())
+	expectRedirect(t, plain.submit("/dashboard/region", url.Values{"region_id": {"us-east"}}), "/dashboard")
+	if a := plain.account(); a.Region == nil || a.Region.ID != "us-east" {
+		t.Fatalf("account = %#v", a)
 	}
 }
 
@@ -458,7 +492,9 @@ func TestDashboardSecurityHeaders(t *testing.T) {
 	scriptTag := regexp.MustCompile(`<script[^>]*>`)
 	inlineStyleOrHandler := regexp.MustCompile(`\son[a-z]+=|\sstyle=|<style`)
 	for name, res := range responses {
-		if got := res.header.Get("Content-Security-Policy"); got != dashboardCSP {
+		// The region page's widened policy is checked in
+		// TestDashboardOIDCSignInAndRegionChoice.
+		if got := res.header.Get("Content-Security-Policy"); got != dashboardCSP && name != "region" {
 			t.Errorf("%s CSP = %q", name, got)
 		}
 		if res.header.Get("X-Content-Type-Options") != "nosniff" || res.header.Get("Referrer-Policy") != "no-referrer" {
@@ -597,7 +633,12 @@ func TestDashboardParity(t *testing.T) {
 			viaAPI := h.dashboardLogin(h.newSub())
 			viaAPI.expect(http.MethodPut, "/api/account/region", map[string]string{"region_id": "eu-central"}, http.StatusOK)
 			expectContains(t, viaAPI.expect(http.MethodGet, "/dashboard", nil, http.StatusOK), `<strong>eu-central name</strong>`)
-			expectRenderedError(t, viaAPI.submit("/dashboard/region", url.Values{"region_id": {"us-east"}}), http.StatusConflict)
+			// The dashboard answers a repeat by showing the stored region,
+			// where the API answers 409; neither changes it.
+			expectRedirect(t, viaAPI.submit("/dashboard/region", url.Values{"region_id": {"us-east"}}), "/dashboard")
+			if a := viaAPI.account(); a.Region == nil || a.Region.ID != "eu-central" {
+				t.Fatalf("region after a repeated choice = %#v", a.Region)
+			}
 		}},
 		{"POST /dashboard/devices/{id}/revoke", "DELETE /api/sessions/{id}", func(t *testing.T) {
 			sub := h.newSub()

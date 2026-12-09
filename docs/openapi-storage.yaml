@@ -491,6 +491,9 @@ paths:
         `200` while serving; `503` once SIGTERM starts the drain, while
         in-flight and new requests are still served. Does not check S3. Not
         logged, not counted in metrics, and outside the `X-Request-Id` chain.
+        Any origin may read it (`Access-Control-Allow-Origin: *`): the
+        dashboard times it from the browser to pick the fastest region and
+        skips one that answers `503`.
       security: []
       responses:
         "200":

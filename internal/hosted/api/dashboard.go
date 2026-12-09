@@ -14,6 +14,7 @@ import (
 	"html/template"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -68,6 +69,7 @@ var dashboardAssets = map[string]string{
 	"dashboard.css":              cacheCheck,
 	"checkout.js":                cacheCheck,
 	"account.js":                 cacheCheck,
+	"region.js":                  cacheCheck,
 	"icon-32.png":                cacheCheck,
 	"icon-128.png":               cacheCheck,
 }
@@ -147,6 +149,9 @@ type dashboardView struct {
 	// Nav names the current page in the navigation.
 	Nav   string
 	Error string
+	// PlainNav makes the navigation load whole pages instead of swapping:
+	// for a page whose CSP the next page must not inherit.
+	PlainNav bool
 	// SwitchAccount offers the error page's way to sign out of the FUTO
 	// account, for a sign-up the server refused.
 	SwitchAccount bool
@@ -374,6 +379,9 @@ func renderDashboard(w http.ResponseWriter, r *http.Request, page string, v dash
 	if v.Clerk != nil {
 		csp = clerkCSP(csp, v.Clerk.FrontendAPI)
 	}
+	if v.Regions != nil {
+		csp = regionProbeCSP(csp, v.Regions)
+	}
 	w.Header().Set("Content-Security-Policy", csp)
 	name := "layout"
 	if isHTMX(r) {
@@ -536,9 +544,10 @@ func dashboardBillingError(w http.ResponseWriter, r *http.Request, action string
 	}
 }
 
-// redirectAway sends the browser to a payment provider's page. htmx gets
-// HX-Redirect, a full page load that the CSP's form-action does not govern;
-// a form posted without JavaScript gets a 303.
+// redirectAway sends the browser to target with a full page load: a payment
+// provider's page, which the CSP's form-action does not govern, or a page
+// that must install its own CSP. htmx gets HX-Redirect; a form posted
+// without JavaScript gets a 303.
 func redirectAway(w http.ResponseWriter, r *http.Request, target string) {
 	if isHTMX(r) {
 		w.Header().Set("HX-Redirect", target)
@@ -560,8 +569,23 @@ func (s *Server) showOverview(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleDashboardRegion serves the region choice, which is offered only
-// while the user has none.
+// regionProbeCSP widens policy's connect-src by each region's storage
+// origin, so the region page can time a request to each.
+func regionProbeCSP(policy string, regions []config.Region) string {
+	var sources strings.Builder
+	sources.WriteString("connect-src 'self'")
+	for _, region := range regions {
+		if u, err := url.Parse(region.Endpoint); err == nil && u.Host != "" {
+			sources.WriteString(" " + u.Scheme + "://" + u.Host)
+		}
+	}
+	return strings.Replace(policy, "connect-src 'self'", sources.String(), 1)
+}
+
+// handleDashboardRegion serves the region step, offered only while the
+// user has none. The page times each region's storage service from the
+// browser and submits the fastest; without JavaScript, or when no region
+// answers, it submits the first configured region.
 func (s *Server) handleDashboardRegion(w http.ResponseWriter, r *http.Request) {
 	if principalFrom(r).RegionID != "" {
 		redirectDashboard(w, r, dashboardPath)
@@ -569,6 +593,7 @@ func (s *Server) handleDashboardRegion(w http.ResponseWriter, r *http.Request) {
 	}
 	v := view(r, "")
 	v.Regions = s.cfg.Regions
+	v.PlainNav = true
 	renderDashboard(w, r, "region", v)
 }
 
@@ -576,19 +601,24 @@ func (s *Server) handleDashboardRegion(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDashboardChooseRegion(w http.ResponseWriter, r *http.Request) {
 	regionID := r.PostFormValue("region_id")
 	if _, ok := s.regions[regionID]; !ok {
-		renderDashboardError(w, r, http.StatusBadRequest, "Choose one of the listed regions.")
+		renderDashboardError(w, r, http.StatusBadRequest, "That storage region doesn't exist.")
 		return
 	}
 	err := s.accounts.ChooseRegion(r.Context(), principalFrom(r).Session.User.ID, regionID)
 	if errors.Is(err, account.ErrRegionChosen) {
-		renderDashboardError(w, r, http.StatusConflict, "Your region is already chosen and cannot be changed.")
+		// A retry after a lost answer, or a second tab: the dashboard shows
+		// the region that was stored. Answering 409 here would leave
+		// region.js offering Continue forever.
+		redirectAway(w, r, dashboardPath)
 		return
 	}
 	if err != nil {
 		dashboardServerError(w, r, "choosing region", err)
 		return
 	}
-	s.showOverview(w, r)
+	// A full page load, so the region page's widened CSP does not stay on
+	// for the rest of the visit.
+	redirectAway(w, r, dashboardPath)
 }
 
 func (s *Server) devicesView(r *http.Request) (dashboardView, error) {
