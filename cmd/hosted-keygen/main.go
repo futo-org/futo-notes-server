@@ -1,5 +1,6 @@
-// Command hosted-keygen prints a new Ed25519 key pair in the PEM-with-kid
-// format internal/hostedauth reads: the private key block, then the public one.
+// Command hosted-keygen prints a new ML-DSA-65-ES384 key pair in the
+// PEM-with-kid format internal/hostedauth reads: the private key block, then
+// the public one.
 // With -out PREFIX it writes PREFIX.key.pem (0600) and PREFIX.pub.pem instead.
 package main
 

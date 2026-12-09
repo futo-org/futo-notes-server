@@ -177,12 +177,14 @@ func TestVerifyAccessRejects(t *testing.T) {
 	key := mustKey(t, "api-1")
 	other := mustKey(t, "api-1")
 	ecKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	_, edKey, _ := ed25519.GenerateKey(rand.Reader)
 	pubPEM, _ := key.MarshalPublicPEM()
+	pubRaw, _ := key.key.public().bytes()
 	v := mustVerifier(t, mustKeySet(t, key), testNow)
 	signed := func(mutate func(jwt.MapClaims)) string {
 		c := accessClaims()
 		mutate(c)
-		return forge(t, jwt.SigningMethodEdDSA, key.key, key.kid, c)
+		return forge(t, signingMethod, key.key, key.kid, c)
 	}
 	valid := signed(func(jwt.MapClaims) {})
 	if _, err := v.VerifyAccess(valid); err != nil {
@@ -191,12 +193,14 @@ func TestVerifyAccessRejects(t *testing.T) {
 
 	cases := map[string]string{
 		"alg none":                            forge(t, jwt.SigningMethodNone, jwt.UnsafeAllowNoneSignatureType, key.kid, accessClaims()),
-		"HS256 keyed with the raw public key": forge(t, jwt.SigningMethodHS256, []byte(key.key.Public().(ed25519.PublicKey)), key.kid, accessClaims()),
+		"HS256 keyed with the raw public key": forge(t, jwt.SigningMethodHS256, pubRaw, key.kid, accessClaims()),
 		"HS256 keyed with the public PEM":     forge(t, jwt.SigningMethodHS256, pubPEM, key.kid, accessClaims()),
 		"ES256":                               forge(t, jwt.SigningMethodES256, ecKey, key.kid, accessClaims()),
-		"signed by another key with same kid": forge(t, jwt.SigningMethodEdDSA, other.key, key.kid, accessClaims()),
-		"unknown kid":                         forge(t, jwt.SigningMethodEdDSA, key.key, "api-0", accessClaims()),
-		"missing kid":                         forge(t, jwt.SigningMethodEdDSA, key.key, "", accessClaims()),
+		"ES384 by the composite's P-384 half": forge(t, jwt.SigningMethodES384, key.key.ecdsa, key.kid, accessClaims()),
+		"EdDSA":                               forge(t, jwt.SigningMethodEdDSA, edKey, key.kid, accessClaims()),
+		"signed by another key with same kid": forge(t, signingMethod, other.key, key.kid, accessClaims()),
+		"unknown kid":                         forge(t, signingMethod, key.key, "api-0", accessClaims()),
+		"missing kid":                         forge(t, signingMethod, key.key, "", accessClaims()),
 		"tampered payload":                    tamper(t, valid, func(c map[string]any) { c["sub"] = otherUser }),
 		"stripped signature":                  strings.Join(strings.Split(valid, ".")[:2], ".") + ".",
 		"expired":                             signed(func(c jwt.MapClaims) { c["exp"] = testNow.Add(-time.Hour).Unix() }),
@@ -236,7 +240,7 @@ func TestVerifyAdminRejects(t *testing.T) {
 	adminClaims := func(mutate func(jwt.MapClaims)) string {
 		c := jwt.MapClaims{"iss": apiIssuer, "aud": []string{testRegion}, "scope": scopeAdmin, "iat": testNow.Unix(), "exp": testNow.Add(adminTokenTTL).Unix()}
 		mutate(c)
-		return forge(t, jwt.SigningMethodEdDSA, key.key, key.kid, c)
+		return forge(t, signingMethod, key.key, key.kid, c)
 	}
 	otherRegion, err := m.MintAdmin("eu-central")
 	if err != nil {
@@ -375,7 +379,7 @@ func TestReceiptVerifyRejects(t *testing.T) {
 		return c
 	}
 	signed := func(mutate func(jwt.MapClaims)) string {
-		return forge(t, jwt.SigningMethodEdDSA, usKey.key, usKey.kid, claims(mutate))
+		return forge(t, signingMethod, usKey.key, usKey.kid, claims(mutate))
 	}
 	euSigner, err := NewReceiptSigner(euKey, "eu-central", fixedClock(testNow))
 	if err != nil {
@@ -392,9 +396,9 @@ func TestReceiptVerifyRejects(t *testing.T) {
 
 	cases := map[string]string{
 		"receipt from another region":         euReceipt,
-		"other region's key claiming us-east": forge(t, jwt.SigningMethodEdDSA, euKey.key, euKey.kid, claims(func(jwt.MapClaims) {})),
-		"other region's key under our kid":    forge(t, jwt.SigningMethodEdDSA, euKey.key, usKey.kid, claims(func(jwt.MapClaims) {})),
-		"API key":                             forge(t, jwt.SigningMethodEdDSA, apiKey.key, apiKey.kid, claims(func(jwt.MapClaims) {})),
+		"other region's key claiming us-east": forge(t, signingMethod, euKey.key, euKey.kid, claims(func(jwt.MapClaims) {})),
+		"other region's key under our kid":    forge(t, signingMethod, euKey.key, usKey.kid, claims(func(jwt.MapClaims) {})),
+		"API key":                             forge(t, signingMethod, apiKey.key, apiKey.kid, claims(func(jwt.MapClaims) {})),
 		"access token from region key":        access,
 		"alg none":                            forge(t, jwt.SigningMethodNone, jwt.UnsafeAllowNoneSignatureType, usKey.kid, claims(func(jwt.MapClaims) {})),
 		"tampered size":                       tamper(t, signed(func(jwt.MapClaims) {}), func(c map[string]any) { c["size"] = 1 }),

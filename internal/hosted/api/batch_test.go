@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"strings"
@@ -267,6 +268,22 @@ func TestBatchEntriesAreIndependentAndReplay(t *testing.T) {
 	}
 }
 
+// A full batch of the largest entries fits under the body cap: 200 creates,
+// each with the longest Mutation-Id and a real (about 5 KB) receipt.
+func TestBatchOfLargestEntriesFits(t *testing.T) {
+	h := newHarness(t)
+	u := newBatchUser(t, h)
+	entries := make([]map[string]any, 200)
+	for i := range entries {
+		entries[i] = entry(fmt.Sprintf("%0128d", i), "", map[string]any{"receipt": u.receipt()})
+	}
+	for i, r := range u.batch(entries...) {
+		if r.Status != http.StatusCreated {
+			t.Fatalf("entry %d = %d %s, want 201", i, r.Status, r.Body)
+		}
+	}
+}
+
 func TestBatchRequestValidation(t *testing.T) {
 	h := newHarness(t)
 	u := newBatchUser(t, h)
@@ -290,7 +307,7 @@ func TestBatchRequestValidation(t *testing.T) {
 		{"no entries", map[string]any{}, http.StatusBadRequest, `{"error":"batch must contain at least one entry"}`},
 		{"empty entries", map[string]any{"entries": []any{}}, http.StatusBadRequest, `{"error":"batch must contain at least one entry"}`},
 		{"201 entries", map[string]any{"entries": many}, http.StatusBadRequest, `{"error":"too many entries (max 200)"}`},
-		{"over 256 KiB", map[string]any{"entries": []map[string]any{entry("m", "", map[string]any{"receipt": strings.Repeat("r", 256<<10)})}},
+		{"over 2 MiB", map[string]any{"entries": []map[string]any{entry("m", "", map[string]any{"receipt": strings.Repeat("r", 2<<20)})}},
 			http.StatusRequestEntityTooLarge, `{"error":"request too large"}`},
 	}
 	for _, tc := range cases {

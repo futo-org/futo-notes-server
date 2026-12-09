@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Generate an Ed25519 token key pair: keygen -kid <kid> [-out <prefix>]"
+#MISE description="Generate an ML-DSA-65-ES384 token key pair: keygen -kid <kid> [-out <prefix>]"
 #MISE dir="{{config_root}}"
 set -e
 

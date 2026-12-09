@@ -11,7 +11,8 @@ info:
     Clients upload and download ciphertext here directly with a 24h **access
     token** from the API's `POST /api/storage/token`. The API's background
     jobs call the `/internal` endpoints with 5-minute **admin tokens**. Both
-    are Ed25519 JWTs signed by the API, with `aud` = the region id; see
+    are ML-DSA-65-ES384 JWTs (about 5 KB) signed by the API, with `aud` =
+    the region id; see
     `internal/hostedauth`.
 
     An access token's `scope` says what it may do. `blobs` reads and

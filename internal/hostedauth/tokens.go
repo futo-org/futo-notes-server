@@ -1,5 +1,6 @@
-// Package hostedauth mints and verifies the Ed25519 JWTs that the hosted API
-// and the regional storage services exchange.
+// Package hostedauth mints and verifies the JWTs that the hosted API and the
+// regional storage services exchange. They are signed with ML-DSA-65-ES384,
+// the composite of ML-DSA-65 and ECDSA P-384 (composite.go).
 //
 // There are three token kinds:
 //
@@ -10,8 +11,8 @@
 //	receipt  region      region id   notes-api   sub, key, size         24h
 //
 // Every token carries a "kid" header that must resolve in the verifier's
-// KeySet, and only EdDSA is accepted. Scope keeps access and admin tokens
-// apart; the swapped iss/aud keeps receipts from passing as either.
+// KeySet, and only ML-DSA-65-ES384 is accepted. Scope keeps access and admin
+// tokens apart; the swapped iss/aud keeps receipts from passing as either.
 //
 // # Key format
 //
@@ -19,13 +20,15 @@
 // a whole rotation set by concatenating blocks:
 //
 //	-----BEGIN PUBLIC KEY-----
-//	kid: api-2026-11
+//	kid: api-2026-12
 //
-//	MCowBQYDK2VwAyEA...
+//	MIIIEjAKBggrBgEFBQcGLgOCCAIA...
 //	-----END PUBLIC KEY-----
 //
 // A signing key is a single PKCS#8 "PRIVATE KEY" block (ParseSigningKey); a
 // verification set is one or more PKIX "PUBLIC KEY" blocks (ParseKeySet).
+// Both carry the RFC 10073 OID id-MLDSA65-ECDSA-P384-SHA512 and the
+// SerializePrivateKey or SerializePublicKey bytes.
 // cmd/hosted-keygen prints a fresh pair in this format. Rotation: add the new
 // public key to every verifier, then switch the signer, then drop the old
 // public key once its tokens have expired.
@@ -321,7 +324,7 @@ func (v *ReceiptVerifier) Verify(token, region string) (Receipt, error) {
 }
 
 func sign(key SigningKey, claims jwt.Claims) (string, error) {
-	t := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims)
+	t := jwt.NewWithClaims(signingMethod, claims)
 	t.Header["kid"] = key.kid
 	signed, err := t.SignedString(key.key)
 	if err != nil {
@@ -342,7 +345,7 @@ func parse(token string, claims jwt.Claims, keys KeySet, issuer, audience string
 		}
 		return key, nil
 	},
-		jwt.WithValidMethods([]string{jwt.SigningMethodEdDSA.Alg()}),
+		jwt.WithValidMethods([]string{compositeAlg}),
 		jwt.WithExpirationRequired(),
 		jwt.WithIssuedAt(),
 		jwt.WithIssuer(issuer),

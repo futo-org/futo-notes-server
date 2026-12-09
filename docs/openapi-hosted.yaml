@@ -616,7 +616,8 @@ paths:
                   access_token:
                     type: string
                     description: |
-                      Ed25519 JWT for the storage service: `aud` = region id,
+                      ML-DSA-65-ES384 JWT (about 5 KB) for the storage
+                      service: `aud` = region id,
                       `sub` = user id, `scope` = `blobs` (read and write), or
                       `blobs.read` (read only) for an account without a
                       subscription while billing is on.
@@ -1820,7 +1821,7 @@ paths:
         a field this schema does not list (`400 invalid json`), when
         `entries` is empty (`400 batch must contain at least one entry`) or
         longer than 200 (`400 too many entries (max 200)`), when the body is
-        over 256 KiB (`413 request too large`), and when the collection is
+        over 2 MiB (`413 request too large`), and when the collection is
         not the caller's (`404`).
       requestBody:
         required: true
@@ -1861,7 +1862,7 @@ paths:
         "404":
           $ref: "openapi.yaml#/components/responses/NotFound"
         "413":
-          description: The body is over 256 KiB
+          description: The body is over 2 MiB
           content:
             application/json:
               schema:

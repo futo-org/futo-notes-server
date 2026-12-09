@@ -2,9 +2,6 @@ package hostedauth
 
 import (
 	"bytes"
-	"crypto/ed25519"
-	"crypto/rand"
-	"crypto/x509"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -19,33 +16,33 @@ const (
 
 var kidPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
-// SigningKey is an Ed25519 private key and the kid stamped into the header of
-// every token it signs.
+// SigningKey is an ML-DSA-65 + P-384 composite private key and the kid stamped
+// into the header of every token it signs.
 type SigningKey struct {
 	kid string
-	key ed25519.PrivateKey
+	key *compositePrivateKey
 }
 
-// KeySet holds the Ed25519 public keys a verifier accepts, by kid. Listing an
-// old and a new kid side by side is how keys rotate without downtime.
+// KeySet holds the composite public keys a verifier accepts, by kid. Listing
+// an old and a new kid side by side is how keys rotate without downtime.
 type KeySet struct {
-	keys map[string]ed25519.PublicKey
+	keys map[string]*compositePublicKey
 }
 
-// GenerateSigningKey returns a fresh Ed25519 signing key with the given kid.
+// GenerateSigningKey returns a fresh composite signing key with the given kid.
 func GenerateSigningKey(kid string) (SigningKey, error) {
 	if !kidPattern.MatchString(kid) {
 		return SigningKey{}, fmt.Errorf("invalid kid %q: want 1-64 of [A-Za-z0-9._-]", kid)
 	}
-	_, key, err := ed25519.GenerateKey(rand.Reader)
+	key, err := generateCompositeKey()
 	if err != nil {
-		return SigningKey{}, fmt.Errorf("generate ed25519 key: %w", err)
+		return SigningKey{}, err
 	}
 	return SigningKey{kid: kid, key: key}, nil
 }
 
-// ParseSigningKey parses exactly one PKCS#8 "PRIVATE KEY" PEM block holding an
-// Ed25519 key and a "kid" PEM header. Text outside the block is ignored.
+// ParseSigningKey parses exactly one PKCS#8 "PRIVATE KEY" PEM block holding a
+// composite key and a "kid" PEM header. Text outside the block is ignored.
 func ParseSigningKey(data []byte) (SigningKey, error) {
 	blocks, err := decodePEM(data)
 	if err != nil {
@@ -62,19 +59,15 @@ func ParseSigningKey(data []byte) (SigningKey, error) {
 	if err != nil {
 		return SigningKey{}, err
 	}
-	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	key, err := parseCompositePKCS8(block.Bytes)
 	if err != nil {
-		return SigningKey{}, fmt.Errorf("kid %q: parse private key: %w", kid, err)
-	}
-	key, ok := parsed.(ed25519.PrivateKey)
-	if !ok {
-		return SigningKey{}, fmt.Errorf("kid %q: want an Ed25519 key, got %T", kid, parsed)
+		return SigningKey{}, fmt.Errorf("kid %q: %w", kid, err)
 	}
 	return SigningKey{kid: kid, key: key}, nil
 }
 
-// ParseKeySet parses one or more PKIX "PUBLIC KEY" PEM blocks, each holding an
-// Ed25519 key and a unique "kid" PEM header. Text between blocks is ignored.
+// ParseKeySet parses one or more PKIX "PUBLIC KEY" PEM blocks, each holding a
+// composite key and a unique "kid" PEM header. Text between blocks is ignored.
 func ParseKeySet(data []byte) (KeySet, error) {
 	blocks, err := decodePEM(data)
 	if err != nil {
@@ -83,7 +76,7 @@ func ParseKeySet(data []byte) (KeySet, error) {
 	if len(blocks) == 0 {
 		return KeySet{}, errors.New("no PEM blocks found")
 	}
-	keys := make(map[string]ed25519.PublicKey, len(blocks))
+	keys := make(map[string]*compositePublicKey, len(blocks))
 	for _, block := range blocks {
 		if block.Type != pemPublicType {
 			return KeySet{}, fmt.Errorf("want %q PEM blocks, got %q", pemPublicType, block.Type)
@@ -95,13 +88,9 @@ func ParseKeySet(data []byte) (KeySet, error) {
 		if _, dup := keys[kid]; dup {
 			return KeySet{}, fmt.Errorf("duplicate kid %q", kid)
 		}
-		parsed, err := x509.ParsePKIXPublicKey(block.Bytes)
+		key, err := parseCompositeSPKI(block.Bytes)
 		if err != nil {
-			return KeySet{}, fmt.Errorf("kid %q: parse public key: %w", kid, err)
-		}
-		key, ok := parsed.(ed25519.PublicKey)
-		if !ok {
-			return KeySet{}, fmt.Errorf("kid %q: want an Ed25519 key, got %T", kid, parsed)
+			return KeySet{}, fmt.Errorf("kid %q: %w", kid, err)
 		}
 		keys[kid] = key
 	}
@@ -113,7 +102,7 @@ func (k SigningKey) KeyID() string { return k.kid }
 
 // MarshalPEM encodes the key in the format ParseSigningKey reads.
 func (k SigningKey) MarshalPEM() ([]byte, error) {
-	der, err := x509.MarshalPKCS8PrivateKey(k.key)
+	der, err := marshalCompositePKCS8(k.key)
 	if err != nil {
 		return nil, fmt.Errorf("marshal private key: %w", err)
 	}
@@ -122,7 +111,7 @@ func (k SigningKey) MarshalPEM() ([]byte, error) {
 
 // MarshalPublicPEM encodes the public half in the format ParseKeySet reads.
 func (k SigningKey) MarshalPublicPEM() ([]byte, error) {
-	der, err := x509.MarshalPKIXPublicKey(k.key.Public())
+	der, err := marshalCompositeSPKI(k.key.public())
 	if err != nil {
 		return nil, fmt.Errorf("marshal public key: %w", err)
 	}

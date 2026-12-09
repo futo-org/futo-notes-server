@@ -21,7 +21,7 @@ Operators: see [Hosted deployment](Hosted%20deployment.md). Local development:
 | Login | OIDC (Authorization Code + PKCE) against Zitadel. Native apps sign in through the API, which hands them an opaque session token. |
 | Storage auth | At login, each device gets a session token and a **storage refresh token** bound to that session. The device exchanges the refresh token at the API for a **24h access JWT** and uses it for any number of storage requests. Revoking the session revokes both. |
 | Blob proof | Storage returns a **receipt signed by its region** with each upload. The device passes the receipt to the API when an object claims the blob. The API checks it offline. |
-| JWT keys | Ed25519. Keys are listed by `kid` in static config (Secret/ConfigMap), so rotation needs no downtime. Storage never calls the API. |
+| JWT keys | ML-DSA-65-ES384: the RFC 10073 composite of ML-DSA-65 and ECDSA P-384, so a token holds while either does. Keys are listed by `kid` in static config (Secret/ConfigMap), so rotation needs no downtime. Storage never calls the API. |
 | Account deletion | A 30-day grace period during which the user can cancel. After that, everything is purged. |
 | Quotas, billing | Quotas are out of scope for v1. Billing came later, in [Hosted launch plan](Hosted%20launch%20plan.md) § C. |
 | Logging / HTTP | zerolog and chi across the **whole repo**, the self-hosted server included. |
@@ -70,7 +70,7 @@ in its own transaction, with its own replay (ADR 0002) and its own SSE `change`.
 replays the entries that have a result and runs the rest. The answer is `200
 {"results": [{"status", "body"}]}` in request order, where each result is the status and body the
 single call would have answered (409 conflicts, receipt codes and all). `mutation_id` is required
-here. Unknown fields, an empty or oversized batch (over 200 entries or 256 KiB), and another
+here. Unknown fields, an empty or oversized batch (over 200 entries or 2 MiB), and another
 user's collection fail the whole request. It is gated like single writes (`requireActiveAccount`).
 
 Changed: vault key material (`GET|PUT /api/collections/{id}/key`) also carries an optional

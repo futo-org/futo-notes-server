@@ -3,6 +3,7 @@ package hostedauth
 import (
 	"bytes"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
@@ -23,7 +24,7 @@ func TestSigningKeyPEMRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	if parsed.KeyID() != "api-2026-11" || !parsed.key.Equal(key.key) {
+	if parsed.KeyID() != "api-2026-11" || !parsed.key.equal(key.key) {
 		t.Errorf("round trip changed the key: kid %q", parsed.KeyID())
 	}
 }
@@ -48,8 +49,10 @@ func TestParseKeySetRejects(t *testing.T) {
 	a := mustKey(t, "a")
 	pub, _ := a.MarshalPublicPEM()
 	priv, _ := a.MarshalPEM()
-	ecKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	ecKey, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	ecDER, _ := x509.MarshalPKIXPublicKey(&ecKey.PublicKey)
+	edKey, _, _ := ed25519.GenerateKey(rand.Reader)
+	edDER, _ := x509.MarshalPKIXPublicKey(edKey)
 	block := func(headers map[string]string, der []byte) []byte {
 		return pem.EncodeToMemory(&pem.Block{Type: pemPublicType, Headers: headers, Bytes: der})
 	}
@@ -64,6 +67,8 @@ func TestParseKeySetRejects(t *testing.T) {
 		"duplicate kid":   slices.Concat(pub, pub),
 		"private key":     priv,
 		"ecdsa key":       block(map[string]string{"kid": "ec"}, ecDER),
+		"ed25519 key":     block(map[string]string{"kid": "ed"}, edDER),
+		"trailing der":    block(map[string]string{"kid": "a"}, slices.Concat(der, []byte{0})),
 		"malformed block": slices.Concat(pub, []byte("-----BEGIN PUBLIC KEY-----\nkid: b\n\n!!!\n-----END PUBLIC KEY-----\n")),
 		"garbage der":     block(map[string]string{"kid": "a"}, []byte("nope")),
 	}
@@ -81,8 +86,10 @@ func TestParseSigningKeyRejects(t *testing.T) {
 	pa, _ := a.MarshalPEM()
 	pb, _ := b.MarshalPEM()
 	pub, _ := a.MarshalPublicPEM()
-	ecKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	ecKey, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	ecDER, _ := x509.MarshalPKCS8PrivateKey(ecKey)
+	_, edKey, _ := ed25519.GenerateKey(rand.Reader)
+	edDER, _ := x509.MarshalPKCS8PrivateKey(edKey)
 
 	cases := map[string][]byte{
 		"empty":       nil,
@@ -90,6 +97,7 @@ func TestParseSigningKeyRejects(t *testing.T) {
 		"public key":  pub,
 		"no kid":      bytes.Replace(pa, []byte("kid: a\n\n"), nil, 1),
 		"ecdsa key":   pem.EncodeToMemory(&pem.Block{Type: pemPrivateType, Headers: map[string]string{"kid": "ec"}, Bytes: ecDER}),
+		"ed25519 key": pem.EncodeToMemory(&pem.Block{Type: pemPrivateType, Headers: map[string]string{"kid": "ed"}, Bytes: edDER}),
 		"invalid kid": bytes.Replace(pa, []byte("kid: a"), []byte("kid: ../a"), 1),
 	}
 	for name, data := range cases {
@@ -121,7 +129,7 @@ func TestDevFixturesPair(t *testing.T) {
 			t.Fatalf("%s public: %v", name, err)
 		}
 		pub, ok := set.keys[priv.KeyID()]
-		if len(set.keys) != 1 || !ok || !pub.Equal(priv.key.Public()) {
+		if len(set.keys) != 1 || !ok || !pub.equal(priv.key.public()) {
 			t.Errorf("%s: public fixture does not match the private one", name)
 		}
 	}

@@ -17,9 +17,9 @@ const (
 	// self-hosted batch upload caps its frames.
 	maxBatchEntries = 200
 	// maxBatchBodyBytes caps a batch claim body. 200 entries of the longest
-	// Mutation-Id, an object id, a version and a receipt fit in well under
-	// half of it.
-	maxBatchBodyBytes = 256 << 10
+	// Mutation-Id, an object id, a version and a receipt (about 5 KB, most of
+	// it the ML-DSA signature) fit in about half of it.
+	maxBatchBodyBytes = 2 << 20
 )
 
 // batchEntry is one object write of a batch claim. An entry naming
