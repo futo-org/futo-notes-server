@@ -143,6 +143,13 @@ device. The apps already implement all three. The server stores the recovery env
 next to the key material and relays pairings. See
 [Hosted launch plan](Hosted%20launch%20plan.md) § B.
 
+**Superseded (2026-12-07): there is no vault passphrase.** The app generates the
+vault key and each device keeps it in its own keychain. A new device gets it by QR
+pairing from an unlocked device or by typing the recovery key. The server stores one
+wrapping of the vault key, under the recovery key, in the primary fields (`key_salt`,
+`key_kdf` equal to `{"kdf":"hkdf-sha256"}`, `encrypted_vault_key`). The recovery
+fields stay only for vaults written by older test builds.
+
 Background: today the client wraps the vault key with a
 **PBKDF2-derived key from the user's vault password**; the server stores `key_salt`,
 `key_kdf`, `encrypted_vault_key`. With "Log in with FUTO", **no password ever reaches

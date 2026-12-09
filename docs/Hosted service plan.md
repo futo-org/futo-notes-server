@@ -247,7 +247,7 @@ changes, tracked separately:
 - storage token refresh
 - direct upload and download
 - passing the receipt on create/update, and batch upload and claim for a first sync
-- unlocking the E2EE vault key under SSO: passphrase, recovery key and QR pairing (decided; the
+- unlocking the E2EE vault key under SSO: recovery key and QR pairing, no vault passphrase (decided; passphrase dropped 2026-12-07; the
   server half, the recovery envelope and the pairing relay, is built: `docs/Hosted launch plan.md`
   B1 and B2)
 

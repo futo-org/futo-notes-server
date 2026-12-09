@@ -21,7 +21,7 @@ Status:
 
 | Topic | Decision |
 |---|---|
-| Vault unlock under SSO | A **vault passphrase**, separate from the Zitadel login, **plus a recovery key and QR device pairing**. The apps already implement all three. The server adds what the recovery key and pairing need (B1, B2). |
+| Vault unlock under SSO | A **vault passphrase**, separate from the Zitadel login, **plus a recovery key and QR device pairing**. The apps already implement all three. The server adds what the recovery key and pairing need (B1, B2). **Superseded 2026-12-07:** there is no vault passphrase. The app generates the vault key, each device keeps it in its own keychain, and a new device gets it by QR pairing or by typing the recovery key. The server stores one wrapping, under the recovery key, in the primary key-material fields. |
 | Redirect scheme | Release apps sign in through `tech.futo.notes`, dev builds through `tech.futo.notes.dev`. Desktop uses a loopback redirect (always allowed). |
 | Hostnames | Prod `https://notes.futo.cloud`, staging `https://notes-staging.futo.cloud`. |
 | Payment providers | **Pluggable.** The web provider is **Stripe**. App Store and Play are providers behind the same interface. |
@@ -155,6 +155,17 @@ adopts them **on hosted only**. The self-hosted key routes keep their exact byte
 - **Storage.** A hosted-track table `collection_recovery_envelopes`, keyed by
   collection, written in the same transaction as the key material. The shared
   `collections` table does not change.
+
+> **Note (2026-12-07):** the passphrase is gone, so this section no longer
+> describes what current clients send. They put the recovery-key wrapping in the
+> primary fields (`key_salt`, `key_kdf` equal to `{"kdf":"hkdf-sha256"}`,
+> `encrypted_vault_key`) and send no recovery fields. The three recovery fields
+> and the table stay for vaults written by older test builds; a current client
+> moves such a wrapping into the primary fields with a rotation, which deletes
+> the stored envelope. An older vault with a passphrase wrapping and no
+> recovery envelope has nothing to move: a new device unlocks it only by
+> pairing, and a device that holds the key issues a recovery key with a
+> rotation. The server code did not change.
 
 ### B2. Pairing relay
 

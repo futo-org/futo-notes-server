@@ -36,7 +36,11 @@ info:
     - **Recovery envelope.** Vault key material also carries an optional
       second wrapping of the vault key, under a recovery key
       (`recovery_key_salt`, `recovery_key_kdf`,
-      `recovery_encrypted_vault_key`). See `putCollectionKey`.
+      `recovery_encrypted_vault_key`). Current clients have no vault
+      passphrase, so they store their one wrapping, under the recovery key,
+      in the primary fields (`key_kdf` is `{"kdf":"hkdf-sha256"}`) and send
+      no recovery fields. The recovery fields remain for vaults written by
+      older clients. See `putCollectionKey`.
     - **Billing.** When the deployment has a payment provider (the
       capability document's `billing` is `true`), an account writes only
       while it has a subscription (tag `billing`). Without one, object
@@ -1509,17 +1513,33 @@ paths:
         believes part of an envelope was saved when it was not. The body is
         at most 64 KiB.
 
+        **Primary fields under current clients.** Hosted clients have no vault
+        passphrase. A current client stores its one wrapping of the vault key,
+        under the recovery key, in `key_salt`, `key_kdf` and
+        `encrypted_vault_key`, with `key_kdf` equal to
+        `{"kdf":"hkdf-sha256"}`, and sends no recovery fields. The server
+        treats these bytes as opaque, as always.
+
         **Recovery envelope** (hosted only): the same vault key wrapped a
         second time, under a recovery key, in `recovery_key_salt`,
-        `recovery_key_kdf` and `recovery_encrypted_vault_key`.
+        `recovery_key_kdf` and `recovery_encrypted_vault_key`. Current clients
+        do not send it. It stays in the contract for vaults written by older
+        test builds, which kept an Argon2id passphrase wrapping in the primary
+        fields and the recovery wrapping here. A current client rewrites such a
+        vault by moving the recovery wrapping into the primary fields in a
+        rotation, which deletes the stored recovery envelope. An older vault
+        may also hold a passphrase wrapping and **no** recovery envelope:
+        there is nothing to move and no recovery key that opens it, so a new
+        device can get its key only by pairing, and a device that already
+        holds the vault key issues a recovery key with a rotation that
+        writes the new wrapping into the primary fields.
 
         - **All three or none.** A body with some but not all of them
           answers `400` `invalid_request`. A `null` counts as absent.
         - **A `PUT` replaces both envelopes.** A write without the recovery
-          fields **deletes the stored recovery envelope**. Changing the vault
-          password re-wraps the same vault key, so a client doing it must
-          send the recovery envelope again in the same request, or the
-          recovery key stops working.
+          fields **deletes the stored recovery envelope**. A client that wants to
+          keep a stored recovery envelope must send it again in the same
+          request.
         - **One revision.** Both envelopes share one `key_updated_at`, so
           issuing a new recovery key is a rotation like any other.
         - A claim of an already claimed key returns the stored material,
@@ -2457,7 +2477,9 @@ components:
     HostedKeyMaterial:
       description: |
         The self-hosted key material, plus the recovery envelope when one is
-        stored: its three fields are present together or not at all.
+        stored: its three fields are present together or not at all. Current
+        clients keep their recovery-key wrapping in the primary fields and
+        store no recovery envelope.
       allOf:
         - $ref: "openapi.yaml#/components/schemas/KeyMaterial"
         - type: object
